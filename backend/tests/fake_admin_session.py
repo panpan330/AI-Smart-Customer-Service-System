@@ -87,6 +87,8 @@ class FakeSession:
         params = compiled_params
         upper = sql.strip().upper()
 
+        if upper.startswith("INSERT INTO DOCUMENT_JOBS"):
+            return self._insert_rebuild_jobs(sql, params)
         if upper.startswith("UPDATE"):
             return self._update(sql, params)
 
@@ -148,6 +150,40 @@ class FakeSession:
     # ---- documents ----
 
     def _documents(self, sql: str, params: dict) -> FakeResult:
+        if "EXISTS (SELECT document_chunks.id" in sql:
+            # v0.6 对账：READY 但缺少目标版本 Chunk 的文档数
+            status = params.get("status_1")
+            version_id = params.get("index_version_id_1")
+            rows = [
+                d
+                for d in self.documents.values()
+                if d.status == status
+                and not any(
+                    c.document_id == d.id and c.index_version_id == version_id
+                    for c in self.chunks.values()
+                )
+            ]
+            return FakeResult([len(rows)])
+        if "EXISTS (SELECT document_jobs.id" in sql:
+            # v0.6 对账：target SUCCEEDED 但缺 Chunk 的 PROCESSING 文档数
+            version_id = params.get("index_version_id_1")
+            rows = [
+                d
+                for d in self.documents.values()
+                if d.status == "PROCESSING"
+                and any(
+                    j.document_id == d.id
+                    and j.target_index_version_id == version_id
+                    and j.operation == "INDEX"
+                    and j.status == "SUCCEEDED"
+                    for j in self.jobs.values()
+                )
+                and not any(
+                    c.document_id == d.id and c.index_version_id == version_id
+                    for c in self.chunks.values()
+                )
+            ]
+            return FakeResult([len(rows)])
         if "GROUP BY" in sql and "count(" in sql:
             # counts_for: per knowledge base (total, ready)
             ids = self._in_values(params)
@@ -216,7 +252,83 @@ class FakeSession:
 
     # ---- document jobs ----
 
+    def _insert_rebuild_jobs(self, sql: str, params: dict) -> FakeResult:
+        """INSERT..SELECT rebuild jobs for READY docs without target chunks/jobs."""
+        version_id = params.get("version_id")
+        created = 0
+        for doc in self.documents.values():
+            if doc.status != "READY":
+                continue
+            if any(
+                c.document_id == doc.id and c.index_version_id == version_id
+                for c in self.chunks.values()
+            ):
+                continue
+            if any(
+                j.document_id == doc.id and j.target_index_version_id == version_id
+                for j in self.jobs.values()
+            ):
+                continue
+            job = DocumentJob(
+                id=str(uuid.uuid4()),
+                document_id=doc.id,
+                target_index_version_id=version_id,
+                operation="INDEX",
+                status="PENDING",
+                idempotency_key=f"rebuild:{version_id}:{doc.id}",
+                attempt_count=0,
+                max_attempts=params.get("max_attempts", 3),
+                available_at=params.get("available_at"),
+                created_at=params.get("now"),
+                updated_at=params.get("now"),
+            )
+            self.jobs[job.id] = job
+            created += 1
+        return FakeResult([created], rowcount=created)
+
     def _document_jobs(self, sql: str, params: dict) -> FakeResult:
+        if "lease_expires_at >" in sql and params.get("status_1") == "RUNNING":
+            # has_live_running_index_jobs（须先于通用版本统计分支）
+            now = params.get("lease_expires_at_1")
+            version_id = params.get("target_index_version_id_1")
+            rows = [
+                j
+                for j in self.jobs.values()
+                if j.operation == "INDEX"
+                and j.status == "RUNNING"
+                and j.target_index_version_id == version_id
+                and j.lease_expires_at is not None
+                and j.lease_expires_at > now
+            ]
+            return FakeResult([len(rows)])
+        if "count(*) AS count_1" in sql and params.get("target_index_version_id_1"):
+            # v0.6 对账/激活门槛：按 target 版本统计未收敛 INDEX 任务
+            statuses = self._in_values(params)
+            version_id = params.get("target_index_version_id_1")
+            operation = params.get("operation_1")
+            rows = [
+                j
+                for j in self.jobs.values()
+                if j.target_index_version_id == version_id
+                and (operation is None or j.operation == operation)
+                and (not statuses or j.status in statuses)
+            ]
+            return FakeResult([len(rows)])
+        if ("count(*) AS count_1" in sql
+                and "or document_jobs.target_index_version_id is null" in sql):
+            # count_unfinished_legacy_index_jobs：target=旧 ACTIVE 或 NULL
+            old_version_id = params.get("old_version_id")
+            rows = [
+                j
+                for j in self.jobs.values()
+                if j.operation == "INDEX"
+                and j.status in ("PENDING", "RUNNING", "RETRY_WAIT")
+                and (
+                    j.target_index_version_id == old_version_id
+                    or j.target_index_version_id is None
+                )
+            ]
+            return FakeResult([len(rows)])
         if "FOR UPDATE SKIP LOCKED" in sql:
             return self._claim(sql, params)
         if "FOR UPDATE" in sql and "lease_expires_at <" in sql:
@@ -304,6 +416,89 @@ class FakeSession:
                 version.status = "ACTIVE"
                 version.activated_at = params.get("activated_at")
                 changed = 1
+        elif "UPDATE index_versions" in sql and params.get("status") == "RETIRED":
+            version = self.index_versions.get(params.get("id_1"))
+            if version is not None and version.status == "ACTIVE":
+                version.status = "RETIRED"
+                changed = 1
+        elif "UPDATE documents" in sql and "active_index_version_id" in sql:
+            # 激活切换：READY/PROCESSING 且拥有 target Chunk 的文档原子切换
+            version_id = params.get("version_id")
+            for doc in self.documents.values():
+                if doc.status not in ("READY", "PROCESSING"):
+                    continue
+                if not any(
+                    c.document_id == doc.id and c.index_version_id == version_id
+                    for c in self.chunks.values()
+                ):
+                    continue
+                doc.active_index_version_id = version_id
+                doc.chunk_count = sum(
+                    1
+                    for c in self.chunks.values()
+                    if c.document_id == doc.id and c.index_version_id == version_id
+                )
+                doc.status = "READY"
+                doc.parser_version = params.get("parser_version")
+                doc.indexed_at = params.get("now")
+                doc.failure_stage = None
+                doc.error_code = None
+                doc.error_message = None
+                changed += 1
+        elif "attempt_count = 0" in sql and "last_error_code" in sql:
+            # CLI indexes retry-failed：重置精确 target FAILED INDEX job
+            version_id = params.get("version_id")
+            for job in self.jobs.values():
+                if (
+                    job.target_index_version_id != version_id
+                    or job.operation != "INDEX"
+                    or job.status != "FAILED"
+                ):
+                    continue
+                doc = self.documents.get(job.document_id)
+                if doc is None or doc.status in ("DELETING", "DELETE_FAILED", "DELETED"):
+                    continue
+                job.status = "PENDING"
+                job.attempt_count = 0
+                job.lease_owner = None
+                job.lease_expires_at = None
+                job.last_error_code = None
+                job.last_error_message = None
+                job.finished_at = None
+                job.available_at = params.get("now")
+                changed += 1
+        elif "JOIN documents d" in sql and "target_index_version_id" in sql:
+            # 改绑遗留 INDEX 任务（REBIND_LEGACY / BIND_UNBOUND）：先收集再统一改绑
+            target = params.get("target_version_id") or params.get("version_id")
+            old = params.get("old_version_id")
+            pending_rebind = []
+            for job in self.jobs.values():
+                if job.operation != "INDEX" or job.status not in (
+                    "PENDING",
+                    "RETRY_WAIT",
+                ):
+                    continue
+                doc = self.documents.get(job.document_id)
+                if doc is None or doc.status != "PROCESSING":
+                    continue
+                if not (
+                    job.target_index_version_id is None
+                    or (old is not None and job.target_index_version_id == old)
+                ):
+                    continue
+                pending_rebind.append(job)
+            pending_ids = {id(j) for j in pending_rebind}
+            for job in pending_rebind:
+                if any(
+                    j.document_id == job.document_id
+                    and j.target_index_version_id == target
+                    and j.status in ("PENDING", "RUNNING", "RETRY_WAIT")
+                    for j in self.jobs.values()
+                    if id(j) not in pending_ids
+                ):
+                    continue
+                job.target_index_version_id = target
+                changed += 1
         elif params.get("status") == "CANCELLED":
             now = params.get("finished_at") or params.get("now")
             doc_id = params.get("document_id_1")
@@ -344,6 +539,12 @@ class FakeSession:
     # ---- index versions ----
 
     def _index_versions(self, sql: str, params: dict) -> FakeResult:
+        if "ORDER BY index_versions.created_at ASC" in sql:
+            rows = sorted(
+                self.index_versions.values(),
+                key=lambda v: (v.created_at, v.id),
+            )
+            return FakeResult(rows)
         if "config_hash = " in sql:
             h = params.get("config_hash_1")
             return FakeResult(
@@ -370,6 +571,11 @@ class FakeSession:
             for cid in removed:
                 del self.chunks[cid]
             return FakeResult([], rowcount=len(removed))
+        if "count(*) AS count_1" in sql and params.get("index_version_id_1"):
+            # count_by_version：目标版本 Chunk 总数（激活对账）
+            version_id = params.get("index_version_id_1")
+            rows = [c for c in self.chunks.values() if c.index_version_id == version_id]
+            return FakeResult([len(rows)])
         if "count(*) AS count_1" in sql:
             doc_id = params.get("document_id_1")
             rows = [c for c in self.chunks.values() if c.document_id == doc_id]

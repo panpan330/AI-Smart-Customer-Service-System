@@ -67,9 +67,9 @@ class TestConfigHash:
 
     def test_collection_name_and_version_name(self):
         h = _config_hash()
-        assert index_version_name(h) == f"dense-qwen3-7-{h[:12]}"
+        assert index_version_name(h) == f"hybrid-qwen3-7-bm25-{h[:12]}"
         assert qdrant_collection_name("ai_customer_service", h) == (
-            f"ai_customer_service_dense_{h[:16]}"
+            f"ai_customer_service_hybrid_{h[:16]}"
         )
 
     def test_collection_prefix_validation(self):

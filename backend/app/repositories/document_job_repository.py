@@ -14,6 +14,26 @@ SET status = 'PENDING', lease_owner = NULL, lease_expires_at = NULL,
 WHERE status = 'RETRY_WAIT' AND available_at <= :now
 """
 
+_REBUILD_JOB_SQL = """
+INSERT INTO document_jobs
+    (id, document_id, target_index_version_id, operation, status,
+     idempotency_key, attempt_count, max_attempts, available_at,
+     created_at, updated_at)
+SELECT UUID(), d.id, :version_id, 'INDEX', 'PENDING',
+       CONCAT('rebuild:', :version_id, ':', d.id), 0, :max_attempts,
+       :available_at, :now, :now
+FROM documents d
+WHERE d.status = 'READY'
+  AND NOT EXISTS (
+    SELECT 1 FROM document_chunks c
+    WHERE c.document_id = d.id AND c.index_version_id = :version_id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM document_jobs j
+    WHERE j.document_id = d.id AND j.target_index_version_id = :version_id
+  )
+"""
+
 
 class DocumentJobRepository:
     def __init__(self, session: AsyncSession) -> None:
@@ -227,3 +247,111 @@ class DocumentJobRepository:
         )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
+
+    # ---- v0.6 hybrid rebuild convergence ----
+
+    async def has_live_running_index_jobs(self, version_id: str, now: datetime) -> bool:
+        """True while any RUNNING INDEX job of a version still holds a live lease."""
+        from sqlalchemy import func
+
+        stmt = (
+            select(func.count())
+            .select_from(DocumentJob)
+            .where(
+                DocumentJob.operation == "INDEX",
+                DocumentJob.status == "RUNNING",
+                DocumentJob.target_index_version_id == version_id,
+                DocumentJob.lease_expires_at.isnot(None),
+                DocumentJob.lease_expires_at > now,
+            )
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one()) > 0
+
+    async def count_unfinished_index_jobs(
+        self, version_id: str, *, include_failed: bool = False
+    ) -> int:
+        """Non-terminal INDEX jobs targeting one version (activation gate)."""
+        from sqlalchemy import func
+
+        statuses = ["PENDING", "RUNNING", "RETRY_WAIT"]
+        if include_failed:
+            statuses.append("FAILED")
+        stmt = (
+            select(func.count())
+            .select_from(DocumentJob)
+            .where(
+                DocumentJob.operation == "INDEX",
+                DocumentJob.target_index_version_id == version_id,
+                DocumentJob.status.in_(statuses),
+            )
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
+    async def count_unfinished_legacy_index_jobs(
+        self, old_version_id: str
+    ) -> int:
+        """Non-terminal INDEX jobs still targeting the old ACTIVE or nothing.
+
+        Lease-expired RUNNING rows are converged by the worker recovery pass
+        before activation; any remaining row blocks the switch.
+        """
+        from sqlalchemy import func
+
+        stmt = (
+            select(func.count())
+            .select_from(DocumentJob)
+            .where(
+                DocumentJob.operation == "INDEX",
+                DocumentJob.status.in_(("PENDING", "RUNNING", "RETRY_WAIT")),
+                or_(
+                    DocumentJob.target_index_version_id == old_version_id,
+                    DocumentJob.target_index_version_id.is_(None),
+                ),
+            )
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
+    async def create_rebuild_jobs(
+        self,
+        version_id: str,
+        *,
+        max_attempts: int,
+        available_at: datetime,
+        now: datetime,
+    ) -> int:
+        """One atomic INSERT..SELECT creating rebuild INDEX jobs for READY docs.
+
+        Only READY documents without target-version chunks and without an
+        active target job are selected; the deterministic idempotency key
+        `rebuild:<version>:<document>` plus the unique constraint make every
+        call safe to repeat.
+        """
+        result = await self._session.execute(
+            text(_REBUILD_JOB_SQL),
+            {
+                "version_id": version_id,
+                "max_attempts": max_attempts,
+                "available_at": available_at,
+                "now": now,
+            },
+        )
+        await self._session.flush()
+        return int(getattr(result, "rowcount", 0) or 0)
+
+    async def has_active_target_job(
+        self, document_id: str, version_id: str
+    ) -> bool:
+        stmt = (
+            select(DocumentJob.id)
+            .where(
+                DocumentJob.document_id == document_id,
+                DocumentJob.target_index_version_id == version_id,
+                DocumentJob.status.in_(("PENDING", "RUNNING", "RETRY_WAIT")),
+            )
+            .limit(1)
+        )
+        result = await self._session.execute(stmt)
+        return result.first() is not None

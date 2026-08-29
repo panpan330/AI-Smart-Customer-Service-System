@@ -29,7 +29,7 @@ def test_defaults_match_contract(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     settings = Settings(_env_file=None)
     assert settings.app_name == "AI Customer Service"
-    assert settings.app_version == "0.5.0"
+    assert settings.app_version == "0.6.0"
     assert settings.healthcheck_timeout_seconds == 3.0
 
 
@@ -125,7 +125,7 @@ def test_unknown_env_vars_are_ignored(monkeypatch):
     monkeypatch.setenv("MAX_QUESTION_LENGTH", "500")
     monkeypatch.setenv("RRF_K", "60")
     settings = Settings(_env_file=None)
-    assert settings.app_version == "0.5.0"
+    assert settings.app_version == "0.6.0"
 
 
 # ---- v0.5 embedding / chunking configuration ----
@@ -201,3 +201,72 @@ def test_qdrant_operation_settings():
     assert settings.qdrant_upsert_batch_size == 32
     with pytest.raises(ValidationError):
         Settings(qdrant_upsert_batch_size=0)
+
+
+# ---- v0.6 BM25 / retrieval settings ----
+
+def _settings(**kw) -> Settings:
+    base = dict(
+        embedding_api_key="sk-test",
+        embedding_base_url="https://dashscope.test.invalid/api/v1",
+    )
+    base.update(kw)
+    return Settings(_env_file=None, **base)
+
+
+class TestV06RetrievalSettings:
+    def test_defaults_frozen(self):
+        s = _settings()
+        assert s.qdrant_bm25_model == "qdrant/bm25"
+        assert s.qdrant_bm25_tokenizer == "multilingual"
+        assert s.qdrant_bm25_k == 1.2
+        assert s.qdrant_bm25_b == 0.75
+        assert s.qdrant_bm25_avg_len == 256
+        assert s.dense_top_k == 20
+        assert s.bm25_top_k == 20
+        assert s.fused_top_k == 12
+        assert s.rrf_k == 60
+        assert s.embedding_query_instruct == (
+            "Given a customer service question, retrieve relevant enterprise "
+            "knowledge base passages."
+        )
+
+    def test_model_and_tokenizer_frozen(self):
+        with pytest.raises(ValidationError):
+            _settings(qdrant_bm25_model="other/bm25")
+        with pytest.raises(ValidationError):
+            _settings(qdrant_bm25_tokenizer="word")
+
+    def test_bm25_parameter_bounds(self):
+        with pytest.raises(ValidationError):
+            _settings(qdrant_bm25_k=0)
+        with pytest.raises(ValidationError):
+            _settings(qdrant_bm25_b=1.5)
+        with pytest.raises(ValidationError):
+            _settings(qdrant_bm25_avg_len=0)
+
+    def test_top_k_bounds(self):
+        with pytest.raises(ValidationError):
+            _settings(dense_top_k=0)
+        with pytest.raises(ValidationError):
+            _settings(bm25_top_k=101)
+        with pytest.raises(ValidationError):
+            _settings(fused_top_k=41, dense_top_k=20, bm25_top_k=20)
+        with pytest.raises(ValidationError):
+            _settings(rrf_k=0)
+
+    def test_fused_top_k_relation_with_partial_env(self):
+        s = _settings(dense_top_k=30)
+        assert s.fused_top_k == 12  # 默认值仍满足约束
+        with pytest.raises(ValidationError):
+            _settings(bm25_top_k=5, fused_top_k=30)  # 30 > 5 + 20
+
+    def test_query_instruct_validation(self):
+        with pytest.raises(ValidationError):
+            _settings(embedding_query_instruct="   ")
+        with pytest.raises(ValidationError):
+            _settings(embedding_query_instruct="x" * 501)
+        with pytest.raises(ValidationError):
+            _settings(embedding_query_instruct="secret https://example.invalid/x")
+        s = _settings(embedding_query_instruct="  a query  ")
+        assert s.embedding_query_instruct == "a query"

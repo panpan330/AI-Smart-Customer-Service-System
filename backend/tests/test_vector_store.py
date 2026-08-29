@@ -1,8 +1,14 @@
-"""Qdrant vector store tests using the in-memory local mode (no network)."""
+"""Qdrant vector store tests using the in-memory local mode (no network).
+
+The in-memory mode has no core-BM25 passthrough, so point lifecycle tests use
+the named Dense vector only; the hybrid Document (dense + `qdrant/bm25`)
+upsert contract and capability/schema checks over HTTP are covered in
+`test_hybrid_vector_store.py` with a mocked server.
+"""
 
 import pytest
 from qdrant_client import AsyncQdrantClient
-from qdrant_client.models import Distance, PointStruct
+from qdrant_client.models import Distance, Modifier, PointStruct
 
 from app.ai.indexing.pipeline import ParsedChunk
 from app.ai.providers.vector_store import (
@@ -12,7 +18,7 @@ from app.ai.providers.vector_store import (
 )
 
 DIMENSIONS = 1024
-COLLECTION = "test_prefix_dense_0123456789abcdef"
+COLLECTION = "test_prefix_hybrid_0123456789abcdef"
 
 
 def _store(**kw) -> QdrantVectorStore:
@@ -49,7 +55,7 @@ def _point(i: int, doc_id: str) -> PointStruct:
     chunk = _chunk(i, doc_id)
     return PointStruct(
         id=chunk.id,
-        vector=[float(i)] * DIMENSIONS,
+        vector={"dense": [float(i)] * DIMENSIONS},
         payload=build_point_payload(
             chunk,
             document_id=doc_id,
@@ -61,12 +67,15 @@ def _point(i: int, doc_id: str) -> PointStruct:
 
 
 class TestCollectionLifecycle:
-    async def test_creates_missing_collection_with_cosine(self):
+    async def test_creates_missing_collection_with_hybrid_schema(self):
         store = _store()
         await store.ensure_collection()
         info = await store._client.get_collection(COLLECTION)
-        assert info.config.params.vectors.size == DIMENSIONS
-        assert info.config.params.vectors.distance == Distance.COSINE
+        vectors = info.config.params.vectors
+        assert vectors["dense"].size == DIMENSIONS
+        assert vectors["dense"].distance == Distance.COSINE
+        sparse = info.config.params.sparse_vectors["bm25"]
+        assert sparse.modifier == Modifier.IDF
         await store.close()
 
     async def test_reuses_identical_schema(self):
@@ -86,6 +95,38 @@ class TestCollectionLifecycle:
         # 集合未被删除/覆盖
         info = await store._client.get_collection(COLLECTION)
         assert info.config.params.vectors["wrong"].size == 128
+        await store.close()
+
+    async def test_missing_sparse_vector_rejected(self):
+        store = _store()
+        await store._client.create_collection(
+            collection_name=COLLECTION,
+            vectors_config={"dense": {"size": DIMENSIONS, "distance": "Cosine"}},
+        )
+        with pytest.raises(QdrantSchemaMismatchError):
+            await store.ensure_collection()
+        await store.close()
+
+    async def test_wrong_dense_dimension_rejected(self):
+        store = _store()
+        await store._client.create_collection(
+            collection_name=COLLECTION,
+            vectors_config={"dense": {"size": 128, "distance": "Cosine"}},
+            sparse_vectors_config={"bm25": {"modifier": "idf"}},
+        )
+        with pytest.raises(QdrantSchemaMismatchError):
+            await store.ensure_collection()
+        await store.close()
+
+    async def test_wrong_sparse_modifier_rejected(self):
+        store = _store()
+        await store._client.create_collection(
+            collection_name=COLLECTION,
+            vectors_config={"dense": {"size": DIMENSIONS, "distance": "Cosine"}},
+            sparse_vectors_config={"bm25": {"modifier": "none"}},
+        )
+        with pytest.raises(QdrantSchemaMismatchError):
+            await store.ensure_collection()
         await store.close()
 
 

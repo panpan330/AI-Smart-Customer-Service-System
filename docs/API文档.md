@@ -130,6 +130,13 @@ v0.5.0 已落地的补充细节：
 - 删除最终状态按原契约；DELETE Worker 现在会清理 Qdrant 全版本 Point、精确删除原文件并在同一事务删除 `document_chunks`，随后文档进入 `DELETED`（列表默认不再返回）。
 - `/health/ready` 中 `embedding_config` 基于 DashScope 新字段（`EMBEDDING_API_KEY`/`EMBEDDING_BASE_URL`）；Qwen 未配置时总体 503 为预期。
 
+v0.6.0 已落地的补充细节：
+
+- **不新增任何公开 REST/SSE/调试检索端点**，不修改已有 API envelope；内部检索分数不暴露给普通用户或前端。检索是后端内部能力（`app/ai/retrieval/`），v0.7 创建回答事务后再持久化 `retrieval_results`。
+- 上传契约不变；文档由混合 INDEX Worker 处理到 `READY`（同时写入命名 Dense 与 `qdrant/bm25` Sparse 表示）。混合重建期间（v0.5 ACTIVE → BUILDING）READY 文档继续由旧版本服务，PROCESSING 文档在混合版本激活前保持 `PROCESSING`，激活时才变 `READY`。
+- 删除契约不变；DELETE Worker 对**所有已知项目 Collection**（新旧版本）按 `document_id` 精确清理，新旧版本都能收敛。
+- `/health/live` 版本号更新为 `0.6.0`；`/health/ready` 保持独立依赖语义（MySQL/Qdrant `up`、`embedding_config=configured`、Qwen 未配置时 `llm_config=not_configured` 且 503 为预期）。
+
 ## 2. 权限与接口总览
 
 | 模块 | 方法 | 路径 | 权限 | 说明 |
@@ -170,11 +177,11 @@ v0.5.0 已落地的补充细节：
 {
   "status": "ok",
   "service": "backend",
-  "version": "0.5.0"
+  "version": "0.6.0"
 }
 ```
 
-> v0.5.0 起健康检查版本号随发布元数据更新（v0.4.1 仅校正元数据与示例）；不改变任何 API 行为。
+> v0.6.0 起健康检查版本号随发布元数据更新；不改变任何 API 行为。
 
 ### 3.2 `GET /health/ready`
 

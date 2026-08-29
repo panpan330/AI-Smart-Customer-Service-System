@@ -33,9 +33,9 @@ Follow the current user message and the active version instruction under `docs/i
 
 Determine the current accepted release from the latest annotated version tag, Git history, `项目说明.md`, and `docs/DEVELOPMENT_ROADMAP.md`; do not treat a hard-coded historical hash in an instruction file as the latest release forever.
 
-The accepted `v0.4.1` baseline contains health checks, authentication, sessions/messages/feedback, multi-knowledge-base administration, safe TXT/MD upload, MySQL-persistent document jobs, lease/fence/retry mechanics, and real local-file deletion. It does not contain production indexing.
+The accepted `v0.6.0` baseline contains all accepted `v0.5.0` capabilities (health checks, authentication, sessions/messages/feedback, multi-knowledge-base administration, safe TXT/Markdown upload and parsing, deterministic Chunk persistence, real DashScope Dense Embedding, Qdrant Dense indexing, MySQL-persistent document jobs with lease/fence/retry mechanics, a production INDEX handler, and synchronized Qdrant/Chunk/file deletion) plus: Qdrant native BM25 sparse indexing, named Dense/Sparse hybrid collections, the controlled v0.5 → v0.6 rebuild with atomic activation, query-role DashScope Embedding, parallel Dense/BM25 recall, deterministic application-level RRF, exact content deduplication, and internal retrieval diagnostics.
 
-The frozen `v0.5.0` scope adds TXT/Markdown parsing, deterministic chunk persistence, real DashScope Dense Embedding, Qdrant indexing, a production INDEX handler, and synchronized Qdrant/Chunk/file deletion. It still does not include BM25, retrieval APIs, RAG generation, SSE answers, PDF, OCR, or multimodal behavior. Only represent v0.5.0 capabilities as accepted after its implementation has passed Codex acceptance and the annotated release tag exists.
+It does not yet contain RAG generation, Evidence Guard, Qwen answer calls, SSE answers, a public Q&A interface, multi-turn context, quotas, intent recognition, follow-up suggestions, PDF, OCR, or multimodal behavior. Only represent v0.7.0 capabilities as accepted after their implementation has passed Codex acceptance and the annotated release tag exists.
 
 ## 5. Normal execution protocol
 

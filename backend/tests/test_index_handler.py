@@ -106,7 +106,9 @@ class FakeVectorStore:
             raise self.error
         self.upserted.extend(points)
 
-    async def delete_document_points(self, document_id: str) -> None:
+    async def delete_document_points(
+        self, document_id: str, index_version_id: str | None = None
+    ) -> None:
         self.deleted.append(document_id)
 
 
@@ -334,3 +336,51 @@ class TestIndexHandler:
             t for t in asyncio.all_tasks() if t.get_name() == "lease-heartbeat"
         }
         assert not remaining
+
+
+class TestHybridPoints:
+    async def test_points_carry_named_dense_and_bm25_document(self, tmp_path):
+        doc, _ = _doc(tmp_path)
+        store = FakeVectorStore()
+        handler = _handler(tmp_path, store=store)
+        result = await handler.handle(_job("ver-1"), doc, _ctx())
+        assert result.chunk_count >= 1
+        assert len(store.upserted) == result.chunk_count
+        vector = store.upserted[0].vector
+        assert "dense" in vector
+        assert len(vector["dense"]) == 1024
+        assert "bm25" in vector
+        bm25 = vector["bm25"]
+        assert bm25.model == "qdrant/bm25"
+        options = bm25.options
+        assert options["tokenizer"] == "multilingual"
+        assert options["lowercase"] is True
+        assert options["ascii_folding"] is False
+        assert options["k"] == 1.2
+        assert options["b"] == 0.75
+        assert options["avg_len"] == 256
+        assert options["language"] == "none"  # 1.18.2 语言中立禁用形式
+        assert "stemmer" not in options
+        assert options["stopwords"] == {"languages": [], "custom": []}
+
+    async def test_compensation_is_version_scoped(self, tmp_path):
+        from app.ai.providers.vector_store import QdrantIndexError
+
+        class ScopedDeleteStore(FakeVectorStore):
+            def __init__(self) -> None:
+                super().__init__(
+                    error=QdrantIndexError("QDRANT_OPERATION_FAILED", "失败", retryable=False)
+                )
+                self.deleted_with_version: list = []
+
+            async def delete_document_points(
+                self, document_id: str, index_version_id: str | None = None
+            ) -> None:
+                self.deleted_with_version.append((document_id, index_version_id))
+
+        doc, _ = _doc(tmp_path)
+        store = ScopedDeleteStore()
+        handler = _handler(tmp_path, store=store)
+        with pytest.raises(PermanentJobError):
+            await handler.handle(_job("ver-1"), doc, _ctx())
+        assert store.deleted_with_version == [(DOC_ID, "ver-1")]

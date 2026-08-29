@@ -1,14 +1,16 @@
-"""DashScope Dense Embedding provider over the native HTTP API (v0.5).
+"""DashScope Dense Embedding provider over the native HTTP API (v0.5/v0.6).
 
 Frozen contract: `qwen3.7-text-embedding`, 1024 dimensions, dense output,
-document text type, 1-20 texts per request preserving input order. Uses
-`httpx.AsyncClient` only — no DashScope/OpenAI SDK. The provider performs a
-single attempt per call; the worker's persistent-job retry is the main retry
-boundary, so provider-level retries can never multiply call volume.
+`text_type=document` for documents and `text_type=query` (with the frozen
+query instruct) for single retrieval queries, 1-20 texts per request
+preserving input order. Uses `httpx.AsyncClient` only — no DashScope/OpenAI
+SDK. The provider performs a single attempt per call; the worker's
+persistent-job retry is the main retry boundary, so provider-level retries
+can never multiply call volume.
 
-Nothing sensitive is ever logged: no document text, no vectors, no API key,
-no base URL/workspace ID, no full upstream response bodies. Only local
-status class, HTTP status and exception type may appear in logs.
+Nothing sensitive is ever logged: no document text, no query, no vectors, no
+API key, no base URL/workspace ID, no full upstream response bodies. Only
+local status class, HTTP status and exception type may appear in logs.
 """
 
 import json
@@ -72,6 +74,7 @@ class DashScopeEmbeddingProvider:
         dimensions: int,
         batch_size: int,
         timeout_seconds: float,
+        query_instruct: str = "",
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._api_key = api_key
@@ -80,10 +83,29 @@ class DashScopeEmbeddingProvider:
         self._dimensions = dimensions
         self._batch_size = max(1, min(batch_size, 20))
         self._timeout = timeout_seconds
+        self._query_instruct = query_instruct
         self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    async def embed_query(self, text: str) -> EmbeddingResult:
+        """Embed exactly one non-empty retrieval query (text_type=query).
+
+        The query instruct is sent only on query requests and never enters
+        document requests. The query text is used in memory only and is never
+        logged.
+        """
+        if not text or not text.strip():
+            raise EmbeddingError(
+                "EMBEDDING_EMPTY_INPUT", "查询文本为空", retryable=False
+            )
+        vectors, usage = await self._embed_batch(
+            [text],
+            text_type="query",
+            instruct=self._query_instruct,
+        )
+        return EmbeddingResult(vectors=tuple(vectors), usage=usage)
 
     async def embed_texts(self, texts: list[str]) -> EmbeddingResult:
         """Embed 1..batch_size texts per request, restoring input order.
@@ -130,20 +152,26 @@ class DashScopeEmbeddingProvider:
             raise EmbeddingError(
                 "EMBEDDING_BAD_BATCH", "Embedding 批次大小非法", retryable=False
             )
-        return await self._embed_batch(texts)
+        return await self._embed_batch(texts, text_type="document")
 
     async def _embed_batch(
-        self, texts: list[str]
+        self,
+        texts: list[str],
+        *,
+        text_type: str,
+        instruct: str | None = None,
     ) -> tuple[list[tuple[float, ...]], dict[str, int]]:
-        payload = {
+        payload: dict[str, Any] = {
             "model": self._model,
             "input": {"texts": texts},
             "parameters": {
                 "dimension": self._dimensions,
                 "output_type": "dense",
-                "text_type": "document",
+                "text_type": text_type,
             },
         }
+        if instruct:
+            payload["instruct"] = instruct
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",

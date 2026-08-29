@@ -5,10 +5,12 @@ commits. The worker's final MySQL transaction is the only place chunks are
 written for the INDEX saga, keeping MySQL consistent with Qdrant.
 """
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.models.document import Document
 from app.db.models.document_chunk import DocumentChunk
+from app.db.models.document_job import DocumentJob
 
 
 class DocumentChunkRepository:
@@ -54,6 +56,68 @@ class DocumentChunkRepository:
         )
         if index_version_id is not None:
             stmt = stmt.where(DocumentChunk.index_version_id == index_version_id)
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
+    async def count_by_version(self, index_version_id: str) -> int:
+        """Total target-version chunks (activation reconciliation with Qdrant)."""
+        stmt = (
+            select(func.count())
+            .select_from(DocumentChunk)
+            .where(DocumentChunk.index_version_id == index_version_id)
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
+    async def count_ready_documents_without_version_chunks(
+        self, index_version_id: str
+    ) -> int:
+        """READY documents that still lack target-version chunks (activation gate)."""
+        stmt = (
+            select(func.count())
+            .select_from(Document)
+            .where(
+                Document.status == "READY",
+                ~exists(
+                    select(DocumentChunk.id).where(
+                        DocumentChunk.document_id == Document.id,
+                        DocumentChunk.index_version_id == index_version_id,
+                    )
+                ),
+            )
+        )
+        result = await self._session.execute(stmt)
+        return int(result.scalar_one())
+
+    async def count_processing_succeeded_without_chunks(
+        self, index_version_id: str
+    ) -> int:
+        """PROCESSING docs whose target job SUCCEEDED but chunks are missing.
+
+        Such documents may only become READY through the atomic switch; a
+        missing chunk row means the switch must not happen yet.
+        """
+        stmt = (
+            select(func.count())
+            .select_from(Document)
+            .where(
+                Document.status == "PROCESSING",
+                exists(
+                    select(DocumentJob.id).where(
+                        DocumentJob.document_id == Document.id,
+                        DocumentJob.target_index_version_id == index_version_id,
+                        DocumentJob.operation == "INDEX",
+                        DocumentJob.status == "SUCCEEDED",
+                    )
+                ),
+                ~exists(
+                    select(DocumentChunk.id).where(
+                        DocumentChunk.document_id == Document.id,
+                        DocumentChunk.index_version_id == index_version_id,
+                    )
+                ),
+            )
+        )
         result = await self._session.execute(stmt)
         return int(result.scalar_one())
 

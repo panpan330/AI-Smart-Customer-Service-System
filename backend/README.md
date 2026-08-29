@@ -1,19 +1,19 @@
-# AI Customer Service — Backend (v0.5.0)
+# AI Customer Service — Backend (v0.6.0)
 
-v0.5.0 后端：把 v0.4"已安全接收但等待索引"的闭环升级为真实 Dense 入库链路。新增：TXT/Markdown 严格解码与结构解析（`text-structure-v1`）、结构感知递归切块（`structure-recursive` v1，目标 500 / 最大 700 / 最小 80 / 重叠 100 Unicode 字符）、稳定 UUIDv5 Chunk/Point ID、DashScope `qwen3.7-text-embedding`（1024 维，原生 HTTP，无 SDK）、Qdrant Dense Collection（Cosine，幂等 upsert）、生产 INDEX Worker（含租约续期与 fence 检查）、`document_chunks` 持久化（Alembic 0004）与升级后的 DELETE 链路（Qdrant 全版本精确清理 + 文件删除 + 同一最终事务删除 Chunk 并标记 DELETED）。v0.4.1 为版本元数据与执行代理交接补丁。
+v0.6.0 后端：在 v0.5 真实 Dense 入库闭环之上新增 Qdrant 原生 BM25 稀疏索引与受控混合重建。新增：命名 Dense `dense`（1024 维 Cosine）+ 命名 Sparse `bm25`（`qdrant/bm25`、multilingual、IDF Modifier、禁用 stemming/stopwords 的语言中立配置；见下方 1.18.2 兼容编码说明）的混合 Collection；v0.5 → v0.6 可恢复重建状态机（旧 ACTIVE 继续服务、BUILDING 混合版本、READY 文档重建任务、PROCESSING 任务改绑、对账后单事务原子切换、旧版本 RETIRED 保留）；查询侧 DashScope `text_type=query`（冻结英文 instruct，只在查询请求发送）；`app/ai/retrieval/` 内部 HybridRetriever（Dense/BM25 两路并发召回、精确相同 Filter、Payload 白名单校验、应用层确定性 RRF 融合、精确内容去重、内部检索诊断）；本地 `app.cli.indexes`（只读 status + 精确 retry-failed）。本版不新增公开检索/问答 API，不调用 Qwen，无 RAG 生成、门控、引用或 SSE。
 
-v0.4.0 后端：在 v0.1 健康检查、v0.2 认证、v0.3 会话与反馈之上新增知识库元数据与异步任务闭环：`knowledge_bases`/`index_versions`/`documents`/`document_jobs` 四张表与第三个 Alembic 迁移、多知识库管理 REST API、TXT/MD 流式安全上传（内容嗅探 + SHA-256 + 原子移动）、文档查询/重试/幂等删除、MySQL 持久 Worker（租约/领取/退避/恢复/真实 DELETE handler）以及本地角色管理 CLI。
+v0.5.0 后端：把 v0.4"已安全接收但等待索引"的闭环升级为真实 Dense 入库链路（TXT/Markdown 解析、结构感知切块、DashScope Embedding、Qdrant Dense 索引、生产 INDEX Worker、`document_chunks` 持久化与同步删除）。v0.4.1 为版本元数据与执行代理交接补丁。
 
 ## 环境要求
 
 - Python 3.12（Windows 原生）
 - MySQL 8（业务表、认证与任务队列需要）
-- Qdrant 服务（`/health/ready` 探测与 v0.5 Dense 索引需要；通过 `QDRANT_URL`/`QDRANT_API_KEY` 访问）
-- DashScope Embedding API（`qwen3.7-text-embedding`，1024 维；Worker 索引时调用）
+- Qdrant 服务（`/health/ready` 探测与 v0.6 混合索引需要；通过 `QDRANT_URL`/`QDRANT_API_KEY` 访问；版本需 ≥ 1.15.3 以支持 `qdrant/bm25` 原生透传，低于该版本以 `QDRANT_BM25_UNSUPPORTED` 停止）
+- DashScope Embedding API（`qwen3.7-text-embedding`，1024 维；Worker 索引与检索查询时调用）
 
 ## 安装
 
-把根目录 `.env.example` 复制为 `.env` 并填写本地配置（MySQL、Qdrant、模型占位、`JWT_SECRET_KEY`、`DOCUMENT_STORAGE_ROOT` 等）；`python-multipart` 为上传的必要运行依赖，已锁定在 `requirements.txt`。
+把根目录 `.env.example` 复制为 `.env` 并填写本地配置（MySQL、Qdrant、模型占位、`JWT_SECRET_KEY`、`DOCUMENT_STORAGE_ROOT` 等）；`python-multipart` 为上传的必要运行依赖，已锁定在 `requirements.txt`。BM25 与检索参数（`QDRANT_BM25_*`、`EMBEDDING_QUERY_INSTRUCT`、`DENSE_TOP_K`/`BM25_TOP_K`/`FUSED_TOP_K`/`RRF_K`）已接入 Settings，代码默认值即冻结基线，不填也能运行。
 
 ```powershell
 cd backend
@@ -28,7 +28,7 @@ python -m venv .venv
 .\.venv\Scripts\python -m alembic current
 ```
 
-迁移链：`86c11c058c26`（users）→ `5bacd344b4eb`（会话/消息/反馈）→ `27b9b0125f7d`（知识库四表）→ `3f6c9d2e1a4b`（head，document_chunks）。`0003` 按 knowledge_bases → index_versions → documents → document_jobs 建表，`downgrade()` 反序；`0004` 只新增 `document_chunks`（唯一 `(document_id, index_version_id, chunk_index)`、FK RESTRICT、`chunk_index >= 0`、`char_count > 0`）。`documents.active_content_hash` 为 STORED 生成列（DELETED 时输出 NULL，使 `uk_documents_kb_active_hash` 支持删除后重传）。`backend/database/schema.sql` 提供从空库初始化的完整 schema（九表）。真实开发库只执行 upgrade。
+迁移链：`86c11c058c26`（users）→ `5bacd344b4eb`（会话/消息/反馈）→ `27b9b0125f7d`（知识库四表）→ `3f6c9d2e1a4b`（head，document_chunks）。v0.6 不新增迁移：`index_versions`、`document_jobs`、`document_chunks`、`documents.active_index_version_id` 已能表达 BUILDING/ACTIVE/RETIRED 状态机。`documents.active_content_hash` 为 STORED 生成列（DELETED 时输出 NULL，使 `uk_documents_kb_active_hash` 支持删除后重传）。`backend/database/schema.sql` 提供从空库初始化的完整 schema（九表）。真实开发库只执行 upgrade。
 
 ## 角色管理 CLI
 
@@ -39,17 +39,33 @@ python -m app.cli.users set-role --user-id <uuid> --role user
 
 只接受严格 UUID 与 `admin/user`；目标用户必须已存在；输出仅含 UUID、旧/新角色与结果。先正常注册，再从 `/auth/me` 获取自己的 UUID，在受信任的本机终端执行。不提供公开提权 API、不创建默认管理员。
 
+## 索引版本 CLI（v0.6）
+
+```powershell
+python -m app.cli.indexes status
+python -m app.cli.indexes retry-failed --version-id <uuid>
+```
+
+`status` 只读输出版本 id/名称/状态/稀疏算法与 MySQL Chunk 安全计数，不输出 Collection 地址、文档名或正文。`retry-failed` 只接受精确 BUILDING 混合版本，把属于该目标且 FAILED、文档未进入删除状态的 INDEX 任务受控重置为 PENDING（清空租约/错误/attempts）；其他目标或状态一律不写入。
+
 ## Worker
 
 ```powershell
-python -m app.workers.main --once        # 单轮：确保索引版本 + 恢复 + 领取 + 处理
+python -m app.workers.main --once        # 单轮：确保索引版本 + 恢复 + 领取 + 处理 + 尝试激活
 python -m app.workers.main                # 循环模式（Ctrl+C 退出）
 ```
 
-- 使用 `FOR UPDATE SKIP LOCKED` 领取，租约过期恢复、指数退避、fence token 防陈旧 Worker 覆盖；长任务处理期间以不大于 lease/3 的间隔续租。
-- 启动时先执行 `ensure_current_index`：按冻结配置计算 canonical config hash，创建/复用 `index_versions` 行与项目专属 Qdrant Collection（同名但 schema 不一致时永久失败，绝不删除/覆盖），并把 v0.4 遗留的未绑定 INDEX 任务原子绑定到当前版本。
-- 生产注册真实 `INDEX` 与 `DELETE` handler。INDEX：精确读取 → 解析 → 切块 → DashScope Embedding（20 条/批）→ Qdrant 幂等 upsert → Worker 最终 MySQL 事务替换 `document_chunks` 并置 `READY`。DELETE：按已知 Collection 逐一对 `document_id` 精确过滤删除并核对为零 → 精确删除文件 → 同一事务删除 Chunk 并置 `DELETED`。
+- 使用 `FOR UPDATE SKIP LOCKED` 领取，租约过期恢复、指数退避、fence token 防陈旧 Worker 覆盖；长任务处理期间以不大于 lease/3 的间隔续租；最终 MySQL 事务遇到数据库冲突（如死锁）按 RETRY_WAIT 安全重试。
+- 启动时先执行 `ensure_current_index`：首次安装创建/复用 BUILDING 行与混合 Collection 并原子激活；ACTIVE 配置一致时幂等复用；存在 v0.5 遗留 Dense-only ACTIVE（模型/解析/切块一致且 sparse 为 NONE/NONE）时进入受控重建：保持旧 ACTIVE 服务，创建 BUILDING 混合版本，原子改绑合法 PROCESSING 任务，为 READY 文档创建重建任务，租约未过期的旧 RUNNING 任务以 `INDEX_REBUILD_WORKER_CONFLICT` 阻塞迁移。
+- 每轮（含 `--once` 结束前）尝试 `try_activate_building`：对账（目标版本无未收敛/FAILED 任务、旧版本无未收敛任务、每个 READY 文档有目标 Chunk、成功 PROCESSING 文档有目标 Chunk、MySQL Chunk 总数与 Qdrant 精确 Point 数一致）通过后，在单个 MySQL 事务内 RETIRED 旧版本 → ACTIVE 新版本 → 原子切换文档（含 PROCESSING 成功文档此时才 READY）；任何失败回滚并保持旧 ACTIVE，任意时刻最多一个 ACTIVE。
+- 生产注册真实 `INDEX` 与 `DELETE` handler。INDEX：解析 → 切块 → DashScope Embedding → 每个 Point 一次 upsert 同时写命名 `dense` 向量与 `qdrant/bm25` Document（文档/查询共用同一冻结 options 构造函数）→ Worker 最终 MySQL 事务替换 `document_chunks`；目标版本 BUILDING 时只写 Chunk + SUCCEEDED，不提前改文档状态。
+- **Qdrant 1.18.2 BM25 兼容编码**：服务端 1.18.2 尚未支持 `{"type": "none"}` 的显式 disabled stemmer（该格式自 1.19 起可用）。本版 BM25 options 使用 `language: "none"` + 空 stopwords（`{"languages": [], "custom": []}`）的语言中立形式，语义与禁用 stemming 等价，并保留型号、数字、否定词与例外词；索引 canonical 配置中的 `sparse_stemmer` 仍为 `NONE`，配置哈希不变。升级 Qdrant 到 1.19+ 后可改用显式 disabled stemmer，不改变索引语义。
+- DELETE：按已知 Collection 逐一对 `document_id`（可加 `index_version_id`）精确过滤删除并核对为零 → 精确删除文件 → 同一事务删除 Chunk 并置 `DELETED`。
 - Worker 是独立进程；FastAPI lifespan 不自动启动轮询。进程内只创建一个 Qdrant/HTTP 客户端，退出时关闭；禁止跨事件循环复用。
+
+## 混合检索（内部能力，v0.6）
+
+`app/ai/retrieval/` 提供后端内部 HybridRetriever（无公开 API）：query-role Dense Embedding（`text_type=query` + 冻结 instruct）后，对同一精确 `knowledge_base_id + index_version_id` Filter 并发执行命名 `dense` 与命名 `bm25` 两路 Qdrant 查询（白名单 Payload、`with_vectors=false`）；每路按 `score DESC, chunk_id ASC` 得到 1-based rank，Payload 逐字段校验（缺失/跨库/跨版本/类型非法 → `RETRIEVAL_INDEX_CORRUPT`）；应用层 RRF（k=60，权重 1:1，只使用排名，绝不作为相似度/可信度/有无答案阈值）、稳定 tie-break、同 `content_hash` 精确去重与 Fused Top-K 截断；返回完整内部诊断（两路原始分数/排名、融合排名、去重原因、`hybrid-rrf-<hash12>` 配置版本、安全耗时/usage）。任一分支失败取消并等待同级任务后返回安全依赖错误，绝不静默降级为空结果或单路伪装成功。
 
 ## 检查与测试
 
@@ -67,7 +83,7 @@ python -m app.workers.main                # 循环模式（Ctrl+C 退出）
 
 ## 接口
 
-健康检查（v0.1，版本 `0.5.0`）：`GET /health/live`、`GET /health/ready`（Qwen 未配置时 503 为预期，MySQL/Qdrant 为 up、`embedding_config=configured`）。
+健康检查（v0.1，版本 `0.6.0`）：`GET /health/live`、`GET /health/ready`（Qwen 未配置时 503 为预期，MySQL/Qdrant 为 up、`embedding_config=configured`）。
 
 认证（v0.2）：`POST /auth/register`、`POST /auth/login`、`GET /auth/me`。
 
@@ -85,10 +101,12 @@ python -m app.workers.main                # 循环模式（Ctrl+C 退出）
 - `POST /api/v1/documents/{id}/retry` — FAILED→PROCESSING / DELETE_FAILED→DELETING，新 job 使用递增 generation 的幂等键；其他状态 `409 DOCUMENT_NOT_RETRYABLE`
 - `DELETE /api/v1/documents/{id}` — 幂等删除：PROCESSING/READY/FAILED→DELETING + 取消待处理 INDEX + 建 DELETE job `202`；DELETING 返回同一活动 job `202`；DELETE_FAILED `409`；DELETED `204`（无 body 带 `X-Request-ID`）
 
+v0.6 不新增公开端点：检索是后端内部能力，普通用户与前端不接触内部分数。
+
 稳定错误码：`401 UNAUTHORIZED`、`403 FORBIDDEN`、`404 KNOWLEDGE_BASE_NOT_FOUND/DOCUMENT_NOT_FOUND`、`409 KNOWLEDGE_BASE_ALREADY_EXISTS/DUPLICATE_DOCUMENT/DOCUMENT_NOT_RETRYABLE/INVALID_RESOURCE_STATE`、`413 FILE_TOO_LARGE`、`415 UNSUPPORTED_FILE_TYPE`、`422 VALIDATION_ERROR`、`503 STORAGE_UNAVAILABLE/DEPENDENCY_UNAVAILABLE/AUTH_NOT_CONFIGURED`。
 
 安全说明：
 
 - 上传为可补偿流程：短预检 → 流式接收（不持长事务）→ 事务内锁知识库复核 → 插入 doc/job（唯一哈希约束先验证）→ 原子移动 → 提交；commit 结果不确定时用新 session 复核，绝不盲目删除可能已提交的正式文件。
 - 展示名绝不参与磁盘路径拼接；storage key 为系统生成相对键，每次写删都 resolve 后验证在 storage root 内；storage root 拒绝文件系统根/用户主目录/项目根。
-- 响应与日志不含 SQL、连接串、密码、Token、绝对路径、文件正文或内部堆栈；浏览器代码不接触数据库/Qdrant/模型凭据。
+- 响应与日志不含 SQL、连接串、密码、Token、绝对路径、文件正文或内部堆栈；检索诊断不含查询、向量、Key、URL 或原始供应商响应；浏览器代码不接触数据库/Qdrant/模型凭据。

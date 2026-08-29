@@ -17,6 +17,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 
 import anyio
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.indexing.pipeline import ParsedChunk
@@ -211,9 +212,21 @@ class DocumentWorker:
 
         # 阶段 3：最终事务（重新加锁并校验 owner 后提交）
         async with self._factory() as session:
-            job_repo = DocumentJobRepository(session)
-            doc_repo = DocumentRepository(session)
-            await self._complete(session, job_repo, doc_repo, job_id, owner, doc, result)
+            try:
+                job_repo = DocumentJobRepository(session)
+                doc_repo = DocumentRepository(session)
+                await self._complete(session, job_repo, doc_repo, job_id, owner, doc, result)
+            except OperationalError as exc:
+                # 并发最终事务（如 MySQL 1213 死锁）是重试性失败：整个任务
+                # 按 RETRY_WAIT 重来，Qdrant/Chunk 幂等保证不重复写入。
+                logger.warning(
+                    "job final transaction retryable: job_id=%s exception_type=%s",
+                    job_id,
+                    type(exc).__name__,
+                )
+                await self._schedule_retry(
+                    job_id, owner, doc, "DB_UNAVAILABLE", "数据库事务冲突，任务重试", "INDEX"
+                )
 
     def _ctx(self, job_id: str, owner: str) -> dict[str, object]:
         return {
@@ -372,12 +385,7 @@ class DocumentWorker:
             job.lease_owner = None
             job.lease_expires_at = None
             return
-        if doc.status != "PROCESSING":
-            await self._finalize_failed(
-                job_repo, job, doc, now, "INVALID_STATE", "文档状态不允许索引完成", "INDEX"
-            )
-            return
-        # 结果校验：target 匹配、chunk>0、parser 非空、indexed_at 非空，否则不得进入 READY
+        # 结果校验：target 匹配、chunk>0、parser 非空、indexed_at 非空，否则不得推进
         target_id = result.index_version_id
         if (
             target_id is None
@@ -390,6 +398,27 @@ class DocumentWorker:
         ):
             await self._finalize_failed(
                 job_repo, job, doc, now, "INVALID_RESULT", "索引结果无效", "INDEX"
+            )
+            return
+        # v0.6 混合重建期：target 版本仍是 BUILDING 时只持久化 Chunk 并置
+        # SUCCEEDED，不提前变更文档状态/active 版本/chunk_count/indexed_at；
+        # READY 文档重建期间继续由旧 ACTIVE 服务，PROCESSING 文档在激活时才 READY。
+        target_version = await IndexVersionRepository(session).get(target_id)
+        if target_version is not None and target_version.status == "BUILDING":
+            chunk_repo = DocumentChunkRepository(session)
+            await chunk_repo.replace_document_chunks(
+                [_chunk_row(doc.id, target_id, chunk) for chunk in result.chunks]
+            )
+            job.status = "SUCCEEDED"
+            job.finished_at = now
+            job.last_error_code = None
+            job.last_error_message = None
+            job.lease_owner = None
+            job.lease_expires_at = None
+            return
+        if doc.status != "PROCESSING":
+            await self._finalize_failed(
+                job_repo, job, doc, now, "INVALID_STATE", "文档状态不允许索引完成", "INDEX"
             )
             return
         # 最终事务：批量替换 Chunk + 文档 READY + job SUCCEEDED

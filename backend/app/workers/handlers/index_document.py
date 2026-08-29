@@ -1,11 +1,16 @@
-"""Real INDEX handler (v0.5): read -> parse -> chunk -> embed -> Qdrant upsert.
+"""Real INDEX handler (v0.5/v0.6): read -> parse -> chunk -> embed -> hybrid upsert.
 
 The handler performs all EXTERNAL steps (file read, DashScope embedding,
 Qdrant upsert) and returns structured results; the worker's final MySQL
-transaction persists chunks and marks the document READY afterwards. Stable
-chunk/point IDs make every retry idempotent. On a permanent Qdrant failure
-after a partial batch, the handler compensates with a precise
-document_id filter delete inside the version collection before failing.
+transaction persists chunks and advances the document afterwards. Stable
+chunk/point IDs make every retry idempotent. Each point is upserted once with
+both representations: the named Dense vector `dense` (DashScope document
+role) and the named Sparse vector `bm25` as a `qdrant/bm25` Document passed
+through to the server — the same frozen options constructor is used for
+documents and queries so the two can never drift. On a permanent Qdrant
+failure after a partial batch, the handler compensates with a precise
+document_id + index_version_id filter delete inside the version collection
+before failing.
 
 Lease safety: a wall-clock `LeaseHeartbeat` task renews the job lease every
 `lease_seconds / 4` seconds during the whole external phase — including inside
@@ -20,7 +25,12 @@ from typing import Any
 
 from qdrant_client.models import PointStruct
 
-from app.ai.indexing.config import PARSER_VERSION
+from app.ai.indexing.config import (
+    DENSE_VECTOR_NAME,
+    PARSER_VERSION,
+    SPARSE_VECTOR_NAME,
+    bm25_document,
+)
 from app.ai.indexing.pipeline import (
     SOURCE_TYPE_BY_EXTENSION,
     ChunkPipelineError,
@@ -182,7 +192,10 @@ class IndexDocumentHandler:
         points = [
             PointStruct(
                 id=chunk.id,
-                vector=vectors[index],
+                vector={
+                    DENSE_VECTOR_NAME: vectors[index],
+                    SPARSE_VECTOR_NAME: bm25_document(chunk.content, self._settings),
+                },
                 payload=build_point_payload(
                     chunk,
                     document_id=document.id,
@@ -205,9 +218,11 @@ class IndexDocumentHandler:
                     raise RetryableJobError(
                         exc.code, exc.safe_message, stage="INDEX"
                     ) from exc
-                # 永久失败：终态前精确补偿清理本文档本版本已写 Point
+                # 永久失败：终态前精确补偿清理本文档本版本已写 Point（不影响旧版本）
                 try:
-                    await self._store.delete_document_points(document.id)
+                    await self._store.delete_document_points(
+                        document.id, index_version_id=index_version_id
+                    )
                 except QdrantIndexError:
                     logger.warning(
                         "index compensation failed: document_id=%s", document.id

@@ -1,6 +1,8 @@
-# AI Customer Service — Frontend (v0.5.0)
+# AI Customer Service — Frontend (v0.6.0)
 
-v0.5.0 前端：管理员知识库页面保持 v0.4 功能（列表/创建/编辑/归档、TXT/MD 上传、文档状态筛选/分页/刷新、失败重试与幂等删除）；上传成功文案更新为"已接收，等待后台索引完成"，真实索引由后端 Worker 异步完成（v0.5 已接入 DashScope Embedding 与 Qdrant Dense 索引），列表/详情可刷新看到 `ready`、`chunk_count` 与 `indexed_at`。
+v0.6.0 前端：无产品行为变化，仅随版本发布更新根版本号；后端混合检索是内部能力，普通用户与前端不接触检索分数。上传成功文案保持"已接收，等待后台索引完成"，真实索引由后端 Worker 异步完成（v0.6 已接入 Qdrant 原生 BM25 + Dense 混合索引与查询侧 query-role Embedding），列表/详情可刷新看到 `ready`、`chunk_count` 与 `indexed_at`。
+
+v0.5.0 前端：管理员知识库页面保持 v0.4 功能；上传成功文案更新为"已接收，等待后台索引完成"。
 
 v0.4.0 前端：Vue 3 + TypeScript + Vite，在 v0.1 状态页、v0.2 认证、v0.3 会话工作区之上新增管理员知识库页面：知识库列表/创建/编辑/归档、TXT/MD 上传、文档列表（状态筛选/分页/刷新）、失败重试与带确认的幂等删除。
 

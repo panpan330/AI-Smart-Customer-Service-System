@@ -225,3 +225,98 @@ class TestNoLeakage:
             assert "敏感文档正文" not in exc.safe_message
             assert "dashscope.test.invalid" not in exc.safe_message
         await provider.aclose()
+
+
+class TestQueryEmbedding:
+    def _query_provider(self, handler, **kw) -> DashScopeEmbeddingProvider:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        return DashScopeEmbeddingProvider(
+            api_key="sk-test-key",
+            endpoint_url=ENDPOINT,
+            model=MODEL,
+            dimensions=DIMENSIONS,
+            batch_size=20,
+            timeout_seconds=30,
+            query_instruct=kw.pop(
+                "query_instruct",
+                "Given a customer service question, retrieve relevant "
+                "enterprise knowledge base passages.",
+            ),
+            client=client,
+            **kw,
+        )
+
+    async def test_query_request_contract_exact(self):
+        captured: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json=_ok_body(["查询"]))
+
+        provider = self._query_provider(handler)
+        result = await provider.embed_query(" 如何退款  ")
+        await provider.aclose()
+        body = captured["body"]
+        assert body["parameters"] == {
+            "dimension": 1024,
+            "output_type": "dense",
+            "text_type": "query",
+        }
+        assert body["input"] == {"texts": [" 如何退款  "]}  # 原文传入，不做本地清洗
+        assert body["instruct"] == (
+            "Given a customer service question, retrieve relevant enterprise "
+            "knowledge base passages."
+        )
+        assert len(result.vectors) == 1
+        assert len(result.vectors[0]) == DIMENSIONS
+
+    async def test_document_requests_never_send_instruct(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            assert "instruct" not in body
+            return httpx.Response(200, json=_ok_body(["文本"]))
+
+        provider = _provider(handler)
+        await provider.embed_texts(["文本"])
+        await provider.aclose()
+
+    async def test_query_instruct_not_sent_when_empty(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            assert "instruct" not in body
+            return httpx.Response(200, json=_ok_body(["q"]))
+
+        provider = self._query_provider(handler, query_instruct="")
+        await provider.embed_query("q")
+        await provider.aclose()
+
+    async def test_empty_query_rejected_without_request(self):
+        async def handler(request: httpx.Request) -> httpx.Response:
+            raise AssertionError("must not be called")
+
+        provider = self._query_provider(handler)
+        with pytest.raises(EmbeddingError) as exc:
+            await provider.embed_query("   ")
+        assert exc.value.code == "EMBEDDING_EMPTY_INPUT"
+        assert exc.value.retryable is False
+        await provider.aclose()
+
+    async def test_query_error_classification(self):
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(429, json={"error": "rate"})
+
+        provider = self._query_provider(handler)
+        with pytest.raises(EmbeddingError) as exc:
+            await provider.embed_query("q")
+        assert exc.value.retryable is True
+        assert exc.value.code == "EMBEDDING_RATE_LIMITED"
+        await provider.aclose()
+
+    async def test_query_usage_and_validation(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=_ok_body(["q"]))
+
+        provider = self._query_provider(handler)
+        result = await provider.embed_query("q")
+        await provider.aclose()
+        assert result.usage.get("total_tokens") == 10

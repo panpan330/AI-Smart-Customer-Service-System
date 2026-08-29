@@ -1,4 +1,9 @@
-"""index_versions data access: lookup, guarded activation, unbound job binding."""
+"""index_versions data access: lookup, guarded activation, unbound job binding.
+
+v0.6 adds the controlled v0.5 -> v0.6 hybrid rebuild: legacy INDEX job
+rebinding and the atomic ACTIVE switch (retire old, activate target, switch
+documents) all happen inside the caller's single transaction.
+"""
 
 from datetime import datetime
 from typing import Any
@@ -18,6 +23,53 @@ WHERE j.operation = 'INDEX'
   AND d.status = 'PROCESSING'
 """
 
+_REBIND_LEGACY_JOBS_SQL = """
+UPDATE document_jobs j
+JOIN documents d ON d.id = j.document_id
+SET j.target_index_version_id = :target_version_id
+WHERE j.operation = 'INDEX'
+  AND j.status IN ('PENDING', 'RETRY_WAIT')
+  AND (j.target_index_version_id IS NULL OR j.target_index_version_id = :old_version_id)
+  AND d.status = 'PROCESSING'
+  AND NOT EXISTS (
+    SELECT 1 FROM (
+      SELECT j2.document_id
+      FROM document_jobs j2
+      WHERE j2.target_index_version_id = :target_version_id
+        AND j2.status IN ('PENDING', 'RUNNING', 'RETRY_WAIT')
+    ) active_target
+    WHERE active_target.document_id = j.document_id
+  )
+"""
+
+_SWITCH_DOCUMENTS_SQL = """
+UPDATE documents d
+JOIN (
+    SELECT document_id, COUNT(*) AS cnt
+    FROM document_chunks
+    WHERE index_version_id = :version_id
+    GROUP BY document_id
+) c ON c.document_id = d.id
+JOIN (
+    SELECT document_id, MAX(finished_at) AS finished_at
+    FROM document_jobs
+    WHERE target_index_version_id = :version_id
+      AND operation = 'INDEX'
+      AND status = 'SUCCEEDED'
+    GROUP BY document_id
+) j ON j.document_id = d.id
+SET d.active_index_version_id = :version_id,
+    d.chunk_count = c.cnt,
+    d.indexed_at = COALESCE(j.finished_at, :now),
+    d.parser_version = :parser_version,
+    d.status = 'READY',
+    d.failure_stage = NULL,
+    d.error_code = NULL,
+    d.error_message = NULL,
+    d.updated_at = :now
+WHERE d.status IN ('READY', 'PROCESSING')
+"""
+
 
 class IndexVersionRepository:
     def __init__(self, session: AsyncSession) -> None:
@@ -32,6 +84,9 @@ class IndexVersionRepository:
         stmt = select(IndexVersion).where(IndexVersion.status == "ACTIVE")
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def get(self, version_id: str) -> IndexVersion | None:
+        return await self._session.get(IndexVersion, version_id)
 
     async def lock_version(self, version_id: str) -> IndexVersion | None:
         stmt = (
@@ -101,10 +156,63 @@ class IndexVersionRepository:
         await self._session.flush()
         return (int(getattr(result, "rowcount", 0) or 0)) > 0
 
+    async def retire_version(self, version_id: str) -> bool:
+        """Retire one ACTIVE version; only the exact ACTIVE row matches."""
+        result = await self._session.execute(
+            update(IndexVersion)
+            .where(
+                IndexVersion.id == version_id,
+                IndexVersion.status == "ACTIVE",
+            )
+            .values(status="RETIRED")
+        )
+        await self._session.flush()
+        return (int(getattr(result, "rowcount", 0) or 0)) > 0
+
+    async def switch_documents_to_version(
+        self,
+        version_id: str,
+        *,
+        now: datetime,
+        parser_version: str,
+    ) -> int:
+        """Atomically point READY/PROCESSING docs with target chunks at the
+        new ACTIVE version; deleting/deleted docs are never switched back."""
+        result = await self._session.execute(
+            text(_SWITCH_DOCUMENTS_SQL),
+            {
+                "version_id": version_id,
+                "now": now,
+                "parser_version": parser_version,
+            },
+        )
+        await self._session.flush()
+        return int(getattr(result, "rowcount", 0) or 0)
+
     async def bind_unbound_index_jobs(self, version_id: str) -> int:
         """Bind v0.4-era unbound INDEX jobs to the current version (atomic)."""
         result = await self._session.execute(
             text(_BIND_UNBOUND_JOBS_SQL), {"version_id": version_id}
+        )
+        await self._session.flush()
+        return int(getattr(result, "rowcount", 0) or 0)
+
+    async def rebind_legacy_index_jobs(
+        self, target_version_id: str, old_version_id: str | None
+    ) -> int:
+        """Atomically rebind legal PROCESSING INDEX jobs to the BUILDING hybrid.
+
+        Only PENDING/RETRY_WAIT INDEX jobs targeting null or the old ACTIVE
+        version are rebound; RUNNING/terminal jobs, DELETE/OCR operations and
+        deleting/deleted documents are never touched. A document that already
+        has an active hybrid-target job is skipped.
+        """
+        result = await self._session.execute(
+            text(_REBIND_LEGACY_JOBS_SQL),
+            {
+                "target_version_id": target_version_id,
+                "old_version_id": old_version_id,
+            },
         )
         await self._session.flush()
         return int(getattr(result, "rowcount", 0) or 0)

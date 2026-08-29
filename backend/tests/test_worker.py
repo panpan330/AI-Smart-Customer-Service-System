@@ -497,3 +497,120 @@ class TestRenewLease:
         worker, _ = _worker(session, factory, tmp_path, [_DeleteStub()])
         assert await worker.renew_lease(job.id, "owner-1") is True
         assert await worker.renew_lease(job.id, "intruder") is False
+
+
+class TestHybridTargetCompletion:
+    """v0.6：target 版本 BUILDING 时索引完成只写 Chunk + SUCCEEDED，不提前改文档状态。"""
+
+    async def test_building_target_keeps_processing_doc_pending(self, tmp_path):
+        from app.db.models.index_version import IndexVersion
+
+        session = FakeSession()
+        factory = FakeFactory(session)
+        doc, _ = _seed(session, factory, tmp_path)
+        job = _job(session, doc.id, "INDEX", target="ver-b")
+        session.index_versions["ver-b"] = IndexVersion(
+            id="ver-b",
+            version_name="hybrid-v",
+            qdrant_collection="c",
+            status="BUILDING",
+            embedding_provider="dashscope",
+            embedding_model="qwen3.7-text-embedding",
+            embedding_dimensions=1024,
+            chunk_strategy="structure-recursive",
+            chunk_strategy_version="1",
+            chunk_size=500,
+            chunk_overlap=100,
+            sparse_algorithm="QDRANT_BM25",
+            sparse_tokenizer="multilingual",
+            config_json={},
+            config_hash="0" * 64,
+        )
+        worker, _ = _worker(session, factory, tmp_path, [SuccessIndexHandler("ver-b")])
+        await worker.run_once()
+        assert job.status == "SUCCEEDED"
+        assert session.documents["doc-1"].status == "PROCESSING"  # 激活前不提前 READY
+        assert session.documents["doc-1"].active_index_version_id is None
+        assert session.documents["doc-1"].chunk_count == 0
+        assert len(session.chunks) == 3  # Chunk 已写入（对账用）
+
+    async def test_building_target_ready_doc_keeps_old_active(self, tmp_path):
+        from app.db.models.index_version import IndexVersion
+
+        session = FakeSession()
+        factory = FakeFactory(session)
+        doc, _ = _seed(session, factory, tmp_path, doc_status="READY")
+        doc.active_index_version_id = "ver-old"
+        doc.chunk_count = 2
+        job = _job(session, doc.id, "INDEX", target="ver-b")
+        session.index_versions["ver-b"] = IndexVersion(
+            id="ver-b",
+            version_name="hybrid-v",
+            qdrant_collection="c",
+            status="BUILDING",
+            embedding_provider="dashscope",
+            embedding_model="qwen3.7-text-embedding",
+            embedding_dimensions=1024,
+            chunk_strategy="structure-recursive",
+            chunk_strategy_version="1",
+            chunk_size=500,
+            chunk_overlap=100,
+            sparse_algorithm="QDRANT_BM25",
+            sparse_tokenizer="multilingual",
+            config_json={},
+            config_hash="0" * 64,
+        )
+        worker, _ = _worker(session, factory, tmp_path, [SuccessIndexHandler("ver-b")])
+        await worker.run_once()
+        assert job.status == "SUCCEEDED"
+        # READY 文档重建期间继续由旧 ACTIVE 服务
+        assert session.documents["doc-1"].status == "READY"
+        assert session.documents["doc-1"].active_index_version_id == "ver-old"
+        assert session.documents["doc-1"].chunk_count == 2
+        assert len(session.chunks) == 3  # target Chunk 已写入
+
+
+class TestFinalTransactionRetry:
+    async def test_deadlock_in_final_transaction_schedules_retry(self, tmp_path):
+        """阶段 3 数据库死锁 → RETRY_WAIT（不崩溃、不伪造 READY）。"""
+        from datetime import timedelta
+
+        from sqlalchemy.exc import OperationalError
+
+        session = FakeSession()
+        factory = FakeFactory(session)
+        doc, _ = _seed(session, factory, tmp_path)
+        job = _job(session, doc.id, "INDEX", status="RUNNING", target="ver-1", attempts=1)
+        job.lease_owner = "owner-1"
+        job.lease_expires_at = utc_now() + timedelta(seconds=60)
+        worker, _ = _worker(session, factory, tmp_path, [SuccessIndexHandler("ver-1")])
+        session.flush_error = OperationalError("stmt", {}, Exception("deadlock"))
+        await worker._process_job(job.id, "owner-1")
+        assert job.status == "RETRY_WAIT"
+        assert job.last_error_code == "DB_UNAVAILABLE"
+        assert session.documents["doc-1"].status == "PROCESSING"  # 不伪造 READY
+        assert len(session.chunks) == 0  # 死锁事务未提交任何 Chunk
+
+    async def test_retry_after_deadlock_succeeds(self, tmp_path):
+        """重试轮：死锁后 job 重新 claim 并成功完成（幂等收敛）。"""
+        from datetime import timedelta
+
+        from sqlalchemy.exc import OperationalError
+
+        session = FakeSession()
+        factory = FakeFactory(session)
+        doc, _ = _seed(session, factory, tmp_path)
+        job = _job(session, doc.id, "INDEX", status="RUNNING", target="ver-1", attempts=1)
+        job.lease_owner = "owner-1"
+        job.lease_expires_at = utc_now() + timedelta(seconds=60)
+        worker, _ = _worker(session, factory, tmp_path, [SuccessIndexHandler("ver-1")])
+        session.flush_error = OperationalError("stmt", {}, Exception("deadlock"))
+        await worker._process_job(job.id, "owner-1")
+        assert job.status == "RETRY_WAIT"
+        # 重试轮：重新 claim 后成功（flush_error 一次性清除，等待退避到期）
+        session.flush_error = None
+        job.available_at = utc_now() - timedelta(seconds=10)
+        await worker.run_once()
+        assert job.status == "SUCCEEDED"
+        assert session.documents["doc-1"].status == "READY"
+        assert len(session.chunks) == 3

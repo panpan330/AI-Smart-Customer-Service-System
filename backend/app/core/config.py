@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "AI Customer Service"
-    app_version: str = "0.5.0"
+    app_version: str = "0.6.0"
     app_env: str = "development"
     log_level: str = "INFO"
     backend_host: str = "127.0.0.1"
@@ -45,6 +45,25 @@ class Settings(BaseSettings):
     qdrant_collection_prefix: str = "ai_customer_service"
     qdrant_operation_timeout_seconds: float = Field(default=30.0, gt=0)
     qdrant_upsert_batch_size: int = Field(default=64, ge=1, le=1024)
+
+    # Qdrant native BM25 sparse indexing (frozen for v0.6)
+    qdrant_bm25_model: str = "qdrant/bm25"
+    qdrant_bm25_tokenizer: str = "multilingual"
+    qdrant_bm25_k: float = Field(default=1.2, gt=0)
+    qdrant_bm25_b: float = Field(default=0.75, ge=0, le=1)
+    qdrant_bm25_avg_len: int = Field(default=256, gt=0)
+
+    # Query-role Dense embedding (frozen for v0.6)
+    embedding_query_instruct: str = (
+        "Given a customer service question, retrieve relevant enterprise "
+        "knowledge base passages."
+    )
+
+    # Hybrid retrieval (frozen for v0.6; tuned by evaluation in later versions)
+    dense_top_k: int = Field(default=20, gt=0, le=100)
+    bm25_top_k: int = Field(default=20, gt=0, le=100)
+    fused_top_k: int = Field(default=12, gt=0, le=100)
+    rrf_k: int = Field(default=60, gt=0)
 
     # Qwen generation API (frozen later; not called in v0.5)
     qwen_api_key: str = ""
@@ -143,6 +162,69 @@ class Settings(BaseSettings):
     def _validate_embedding_dimensions(cls, value: int) -> int:
         if value != 1024:
             raise ValueError("v0.5 freezes EMBEDDING_DIMENSIONS to 1024")
+        return value
+
+    @field_validator("qdrant_bm25_model")
+    @classmethod
+    def _validate_bm25_model(cls, value: str) -> str:
+        if value != "qdrant/bm25":
+            raise ValueError("v0.6 freezes QDRANT_BM25_MODEL to qdrant/bm25")
+        return value
+
+    @field_validator("qdrant_bm25_tokenizer")
+    @classmethod
+    def _validate_bm25_tokenizer(cls, value: str) -> str:
+        if value != "multilingual":
+            raise ValueError("v0.6 freezes QDRANT_BM25_TOKENIZER to multilingual")
+        return value
+
+    @field_validator("embedding_query_instruct")
+    @classmethod
+    def _validate_query_instruct(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("EMBEDDING_QUERY_INSTRUCT must not be empty")
+        if len(cleaned) > 500:
+            raise ValueError("EMBEDDING_QUERY_INSTRUCT is too long")
+        if "://" in cleaned:
+            raise ValueError("EMBEDDING_QUERY_INSTRUCT must not contain URLs")
+        return cleaned
+
+    @field_validator("dense_top_k", "bm25_top_k", "fused_top_k")
+    @classmethod
+    def _validate_top_k(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("Top-K 必须为正数")
+        if value > 100:
+            raise ValueError("Top-K 不得超过 100")
+        return value
+
+    @field_validator("rrf_k")
+    @classmethod
+    def _validate_rrf_k(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("RRF_K 必须为正数")
+        return value
+
+    @field_validator("fused_top_k")
+    @classmethod
+    def _validate_fused_top_k(
+        cls, value: int, info: ValidationInfo
+    ) -> int:
+        def field_value(name: str) -> int:
+            if info.field_name == name:
+                return value
+            found = info.data.get(name)
+            if found is None:
+                found = cls.model_fields[name].default
+            return int(found)
+
+        dense = field_value("dense_top_k")
+        bm25 = field_value("bm25_top_k")
+        if value > dense + bm25:
+            raise ValueError(
+                "FUSED_TOP_K must be <= DENSE_TOP_K + BM25_TOP_K"
+            )
         return value
 
     @field_validator("embedding_base_url")

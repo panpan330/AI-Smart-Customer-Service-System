@@ -143,9 +143,9 @@ flowchart LR
 
 ### v0.6.0：BM25 混合检索
 
-范围：Qdrant BM25 稀疏索引、Dense/BM25 并行召回、RRF 融合、去重、可配置候选数量和内部检索诊断。
+范围：使用 Qdrant 原生 `qdrant/bm25`、`multilingual` tokenizer 与 IDF Modifier 建立新的命名 Dense + BM25 Sparse 混合集合；通过可恢复重建和原子 ACTIVE 切换从 v0.5 Dense-only 索引迁移；查询侧使用 DashScope `text_type=query`，并行召回两路候选，在应用层执行可解释、确定性的 RRF、精确去重和内部检索诊断。
 
-退出条件：精确型号/数字问题和语义改写问题均能命中；两路结果、融合排名和最终证据可观察；没有把 RRF 分数当相似度阈值。
+退出条件：旧 Dense 集合不被原地破坏或删除；重建失败继续使用旧 ACTIVE，完整成功才切换；精确型号/数字问题和语义改写问题均能命中；两路原始分数/排名、融合排名、去重原因和检索配置版本可观察；任一路失败不能伪装为空检索；没有把 RRF 分数当相似度阈值。
 
 ### v0.7.0：核心 RAG 与真实 SSE
 
@@ -250,7 +250,7 @@ flowchart LR
 
 ## 9. 当前下一步
 
-`v0.4.1` 补丁已通过 Codex 验收。`v0.5.0` 已通过 Codex 验收。下一阶段为 `v0.6.0`（BM25 混合检索），尚未开始开发。
+`v0.5.0` 与 `v0.6.0` 均已通过 Codex 验收。下一阶段为 `v0.7.0` 规划，尚未开始实现。
 
 1. [x] 数据库实体、索引、ER 关系及状态机。
 2. [x] REST API 和 SSE 事件契约。
@@ -274,3 +274,6 @@ flowchart LR
 20. [x] Codex 新增 `docs/instructions/IMPLEMENTATION_v0.5.0.md`，冻结完整 v0.5.0 范围与 DashScope Embedding 决策。
 21. [x] ZCode + DeepSeek 直接完成 `v0.5.0` 实现、自动测试、自审与真实 MySQL/Qdrant/DashScope 联调。
 22. [x] Codex 依据完整证据完成 `v0.5.0` 验收。
+23. [x] Codex 新增 `docs/instructions/IMPLEMENTATION_v0.6.0.md`，冻结 BM25 混合索引、可恢复重建、应用层 RRF 与验收边界。
+24. [x] ZCode + DeepSeek 直接完成 `v0.6.0` 实现、自动测试、自审与真实 MySQL/Qdrant/DashScope 联调。
+25. [x] Codex 依据完整证据完成 `v0.6.0` 验收。

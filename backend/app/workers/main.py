@@ -1,14 +1,16 @@
-"""Worker CLI: one-shot and polling loop modes (v0.5).
+"""Worker CLI: one-shot and polling loop modes (v0.5/v0.6).
 
     python -m app.workers.main --once
     python -m app.workers.main [--poll-interval <seconds>]
 
 The whole process runs inside a single `asyncio.run()`; the polling loop uses
 `await asyncio.sleep()` and never creates a new event loop per round. Startup
-ensures the current index version (and binds v0.4-era unbound INDEX jobs)
-before recovery/claim. Production registers the real INDEX handler and the
-upgraded DELETE handler. Output is limited to safe counts; never prints
-storage paths, file names, content, keys or database URLs.
+ensures the current hybrid index version (fresh install, idempotent reuse or
+the guarded v0.5 -> v0.6 rebuild) before recovery/claim, and every round
+tries the guarded BUILDING -> ACTIVE switch once its reconciliation passes.
+Production registers the real hybrid INDEX handler and the upgraded DELETE
+handler. Output is limited to safe counts; never prints storage paths, file
+names, content, keys or database URLs.
 """
 
 import argparse
@@ -56,9 +58,10 @@ async def _run_worker(settings: Settings, *, once: bool, interval: float) -> Non
         dimensions=settings.embedding_dimensions,
         batch_size=settings.embedding_batch_size,
         timeout_seconds=settings.embedding_timeout_seconds,
+        query_instruct=settings.embedding_query_instruct,
     )
     try:
-        # 启动先确保索引版本（创建/复用 BUILDING/ACTIVE 并绑定未绑定任务）
+        # 启动先确保索引版本（首次创建、幂等复用或 v0.5->v0.6 受控重建）
         async with factory() as session:
             await IndexVersionService(session, settings, vector_store).ensure_current_index()
 
@@ -76,11 +79,21 @@ async def _run_worker(settings: Settings, *, once: bool, interval: float) -> Non
         if once:
             count = await worker.run_once()
             print(f"worker: processed {count} jobs")
+            # 一轮结束后仍尝试对账激活（零文档或全部就绪时立即切换）
+            async with factory() as session:
+                service = IndexVersionService(session, settings, vector_store)
+                if await service.try_activate_building():
+                    print("worker: hybrid index version activated")
             return
         while True:
             count = await worker.run_once()
             if count:
                 print(f"worker: processed {count} jobs")
+            # 每轮在安全位置尝试对账激活（零文档或全部就绪时立即切换）
+            async with factory() as session:
+                service = IndexVersionService(session, settings, vector_store)
+                if await service.try_activate_building():
+                    print("worker: hybrid index version activated")
             await asyncio.sleep(interval)
     finally:
         await embedding.aclose()
@@ -91,7 +104,7 @@ async def _run_worker(settings: Settings, *, once: bool, interval: float) -> Non
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.workers.main",
-        description="Document job worker (v0.5: INDEX + DELETE handlers).",
+        description="Document job worker (v0.6: hybrid INDEX + DELETE handlers).",
     )
     parser.add_argument("--once", action="store_true", help="run one round and exit")
     parser.add_argument(

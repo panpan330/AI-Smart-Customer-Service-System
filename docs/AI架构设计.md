@@ -1,8 +1,8 @@
 # AI 架构设计
 
-> 设计阶段：D0（v0.5.0 已实现文档入库链路：TXT/MD 解析、结构感知切块、DashScope Dense Embedding 与 Qdrant 索引；检索/门控/生成/SSE 仍为设计，未实现）
+> 设计阶段：D0（v0.6.0 已实现混合检索底座：TXT/MD 解析、结构感知切块、DashScope Dense Embedding、Qdrant 原生 BM25 稀疏索引、受控混合重建与 Dense/BM25 并行召回 + RRF 融合；门控/生成/SSE 仍为设计，未实现）
 > 架构类型：手工实现 RAG，不使用 LangChain/LlamaIndex 黑盒 Chain  
-> 运行模型：通义千问 API（未调用）；Dense Embedding：阿里云百炼 DashScope `qwen3.7-text-embedding`（1024 维，原生 HTTP API）；检索存储：Qdrant。
+> 运行模型：通义千问 API（未调用）；Dense Embedding：阿里云百炼 DashScope `qwen3.7-text-embedding`（1024 维，原生 HTTP API，document/query 双角色）；稀疏检索：Qdrant 原生 `qdrant/bm25`（multilingual，IDF）；检索存储：Qdrant。
 
 ## 1. 设计目标
 
@@ -135,7 +135,7 @@ backend/app/ai/
 
 ## 4. 文档入库链路
 
-> v0.5.0 已实现：严格解码（utf-8-sig → gb18030，禁止替换字符）、NFC 规范化、TXT/Markdown 结构解析（标题路径/段落/列表/引用/代码块/表格/FAQ）、结构感知递归切块（目标 500 / 最大 700 / 最小 80 / 重叠 100 Unicode 字符）、UUIDv5 稳定 Chunk/Point ID、DashScope `qwen3.7-text-embedding` 1024 维批量 Embedding（20 条/批）、Qdrant Cosine Collection 幂等 upsert、`document_chunks` 持久化与同步删除。选择 1024 维而非 2560：在中文检索质量、Qdrant 存储成本与网络/延迟之间平衡；未来改变维度必须创建新 Collection 并重建（配置哈希随之变化）。
+> v0.6.0 已实现：严格解码（utf-8-sig → gb18030，禁止替换字符）、NFC 规范化、TXT/Markdown 结构解析（标题路径/段落/列表/引用/代码块/表格/FAQ）、结构感知递归切块（目标 500 / 最大 700 / 最小 80 / 重叠 100 Unicode 字符）、UUIDv5 稳定 Chunk/Point ID（新 index config hash 参与命名，新旧版本 Point ID 不混用）、DashScope `qwen3.7-text-embedding` 1024 维批量 Embedding（20 条/批，document 角色）、混合 Collection 幂等 upsert——每个 Point 一次写入同时包含命名 Dense 向量 `dense` 与命名 Sparse `bm25`（`qdrant/bm25` Document 原样透传，multilingual + IDF，文档与查询共用同一冻结 options 构造函数）、`document_chunks` 持久化与新旧版本同步删除。选择 1024 维而非 2560：在中文检索质量、Qdrant 存储成本与网络/延迟之间平衡；未来改变维度或 BM25 参数必须创建新 Collection 并重建（配置哈希随之变化）。
 
 ### 4.1 流程图
 
@@ -287,6 +287,10 @@ UUIDv5(document_id + index_config_hash + chunk_index + content_hash)
 
 ## 7. Dense + BM25 混合检索
 
+> 兼容编码说明：冻结 BM25 options 中的 `stemmer: {"type": "none"}` 格式要求 Qdrant 1.19+；本项目服务端为 1.18.2，实测拒绝该格式，故 options 采用 `language: "none"` + 空 stopwords 的语言中立编码（语义等价：禁用 stemming 与默认 stopwords，canonical 索引语义字段仍为 NONE，配置哈希不变），1.19 后可改回显式 disabled stemmer。
+>
+> v0.6.0 已实现：查询侧 DashScope `text_type=query`（冻结英文 instruct，只在查询请求发送）；两路 Qdrant 查询使用完全相同的 `knowledge_base_id + index_version_id` Filter 并发执行；分支结果按 `score DESC, chunk_id ASC` 得到 1-based rank；Payload 白名单逐字段校验（缺失/跨库/跨版本/类型非法 → `RETRIEVAL_INDEX_CORRUPT`）；应用层确定性 RRF（只使用排名）与稳定 tie-break；同 `content_hash` 精确去重与 Fused Top-K 截断；内部 `RetrievalResult` 携带两路原始分数/排名、融合排名、去重原因与 `hybrid-rrf-<hash12>` 配置版本。实现位于后端内部 `app/ai/retrieval/`，本版没有公开检索/问答 API，不调用 Qwen，无门控、Prompt、引用或 SSE。文档与查询的 BM25 options 由同一不可变构造函数生成（`qdrant/bm25`、multilingual、禁用 stemming/stopwords 的语言中立配置、k=1.2/b=0.75/avg_len=256），IDF 由 Qdrant Collection/shard 级统计并在查询时应用；服务端 1.18.2 尚不支持 per-tenant IDF corpus，本版用严格知识库 Filter 保证隔离。
+
 ### 7.1 为什么采用混合检索
 
 - Dense 擅长语义改写、口语化问题和同义表达。
@@ -295,37 +299,38 @@ UUIDv5(document_id + index_config_hash + chunk_index + content_hash)
 
 ### 7.2 并行召回
 
-在活动索引版本和路由后的知识库 Payload Filter 内执行：
+在活动索引版本和路由后的知识库 Payload Filter 内执行（v0.6 已实现，Filter 完全一致、白名单 Payload、`with_vectors=false`）：
 
-- Dense 初始召回 `top_k=20`。
-- BM25 初始召回 `top_k=20`。
-- 两路并行执行，任一路失败不允许静默假装为空；短暂失败可重试，最终失败返回依赖错误。
-- 保存各自原始分数和排名，便于离线评测。
+- Dense 初始召回 `dense_top_k=20`（named vector `dense`，查询向量来自 query-role Embedding）。
+- BM25 初始召回 `bm25_top_k=20`（named sparse vector `bm25`，查询为 `qdrant/bm25` Document）。
+- 两路并发执行，任一路失败取消并等待同级任务后返回安全依赖错误，绝不静默假装为空或单路伪装成功。
+- 保存各自原始分数和 1-based 排名，供内部诊断与离线评测。
 
 Top-20 是校准起点：它给去重、规则优先级和冲突检测保留足够候选，同时不会把几十条原文直接交给 LLM。
 
 ### 7.3 RRF 融合
 
-不同检索器分数量纲不同，禁止直接相加。使用 Reciprocal Rank Fusion：
+不同检索器分数量纲不同，禁止直接相加。使用 Reciprocal Rank Fusion（v0.6 已实现，纯函数无 IO）：
 
 ```text
 RRF(document) = sum(weight_i / (rrf_k + rank_i(document)))
 ```
 
-D0 初始设置：Dense/BM25 等权，`rrf_k=60`，融合后保留 Top-12 进入证据治理。治理后默认最多选择 6 条进入 Prompt；多子问题或关键规则/例外必须成组保留时允许扩展到 8 条，但仍受 token 预算约束。最终参数由校准集决定。
+v0.6 冻结基线：Dense/BM25 等权（1:1）、`rrf_k=60`、融合后保留 `fused_top_k=12`；排序 tie-break 依次为 RRF 降序 → 两路命中优先 → 最佳分支排名升序 → chunk_id 字典序。这些参数组成 canonical retrieval config 并生成 `hybrid-rrf-<SHA256前12>` 版本；检索参数变化不触发向量重建，但会产生新的 retrieval config version。证据治理、Prompt 长度与"治理后保留 6 条"属于 v0.7。
 
-RRF 分数只表达融合排名，不是余弦相似度，绝不能使用“RRF > 某值”判断是否有答案。
+RRF 分数只表达融合排名，不是余弦相似度，绝不能使用"RRF > 某值"判断是否有答案。
 
 ### 7.4 去重与多样性
 
 按以下顺序处理：
 
-1. `content_hash` 完全相同的 Chunk 只保留排名最高者。
-2. 高文本重叠且来源相同的相邻 Chunk 合并或去重。
-3. 默认同一文档最多保留 3 个候选，关键规则需要连续上下文时可放宽。
-4. 多子问题按子主题至少保留一条直接证据，避免一个热门文档占满上下文。
+1. `content_hash` 完全相同的 Chunk 只保留排名最高者（v0.6 已实现，被移除项以 `EXACT_CONTENT_DUPLICATE` 进入 diagnostics 并记录 kept/dropped chunk id，不记录正文）。
+2. 融合 Top-K 截断（v0.6 已实现，被截断项以 `FUSED_TOP_K_LIMIT` 记录）。
+3. 高文本重叠且来源相同的相邻 Chunk 合并或去重（v0.7，Evidence Guard）。
+4. 默认同一文档最多保留 3 个候选，关键规则需要连续上下文时可放宽（v0.7）。
+5. 多子问题按子主题至少保留一条直接证据，避免一个热门文档占满上下文（v0.7）。
 
-所有被移除候选写入 `retrieval_results.drop_reason`。
+所有被移除候选写入 `retrieval_results.drop_reason`（v0.7 创建回答事务后持久化）。
 
 ### 7.5 相关性门控
 

@@ -130,6 +130,13 @@ v0.5.0 已落地的补充细节：
 - 删除最终状态按原契约；DELETE Worker 现在会清理 Qdrant 全版本 Point、精确删除原文件并在同一事务删除 `document_chunks`，随后文档进入 `DELETED`（列表默认不再返回）。
 - `/health/ready` 中 `embedding_config` 基于 DashScope 新字段（`EMBEDDING_API_KEY`/`EMBEDDING_BASE_URL`）；Qwen 未配置时总体 503 为预期。
 
+v0.7.0 已落地的补充细节：
+
+- 新增 `POST /api/v1/sessions/{session_id}/answers/stream`（POST SSE，需 Bearer Token 与 `Idempotency-Key: <UUID>`）。建流前保持既有 400/401/404/409/422 语义；多个可查询知识库（ACTIVE 且至少一个 READY 文档）时返回 `409 KNOWLEDGE_BASE_SELECTION_REQUIRED`，不暗选。
+- SSE 事件顺序：`meta(quota:null) → status:retrieving → status:generating → delta×N → sources → suggestions(skipped,[]) → usage(quota_remaining:null) → done(completed,normal)`；兜底为 `meta → status:retrieving → delta(固定兜底) → sources([]) → suggestions → usage(tokens=0) → done(fallback,no_evidence)`；重放为 `meta(replayed=true) → delta → sources → suggestions → usage → done`（不检索、不调用模型）。建流后失败只发一个 `error` 事件后关闭。
+- 幂等语义：同键同哈希的 `COMPLETED/FALLBACK` 返回重放；活跃返回 `409 REQUEST_IN_PROGRESS`（details 含 run_id）；`FAILED/CANCELLED` 返回 `409 IDEMPOTENT_REQUEST_TERMINAL`；同键不同哈希 `409 IDEMPOTENCY_KEY_REUSED`；另一键命中活跃运行 `409 SESSION_BUSY`。
+- 本版无每日配额（`quota`/`quota_remaining` 固定 null）、无自动路由、无追问建议（`suggestions` 固定 `skipped,[]`）。
+
 v0.6.0 已落地的补充细节：
 
 - **不新增任何公开 REST/SSE/调试检索端点**，不修改已有 API envelope；内部检索分数不暴露给普通用户或前端。检索是后端内部能力（`app/ai/retrieval/`），v0.7 创建回答事务后再持久化 `retrieval_results`。

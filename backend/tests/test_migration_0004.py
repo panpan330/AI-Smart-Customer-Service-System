@@ -19,9 +19,9 @@ def _scripts():
 class TestMigration0004:
     def test_revision_chain(self):
         scripts = _scripts()
-        assert scripts.get_heads() == ["3f6c9d2e1a4b"]
-        rev = scripts.get_revision("3f6c9d2e1a4b")
-        assert rev.down_revision == "27b9b0125f7d"
+        assert scripts.get_heads() == ["9f4a7c2d1b6e"]
+        rev = scripts.get_revision("9f4a7c2d1b6e")
+        assert rev.down_revision == "3f6c9d2e1a4b"
 
     def test_only_document_chunks_created(self):
         source = (

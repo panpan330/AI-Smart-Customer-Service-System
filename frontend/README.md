@@ -1,6 +1,6 @@
-# AI Customer Service — Frontend (v0.6.0)
+# AI Customer Service — Frontend (v0.7.0)
 
-v0.6.0 前端：无产品行为变化，仅随版本发布更新根版本号；后端混合检索是内部能力，普通用户与前端不接触检索分数。上传成功文案保持"已接收，等待后台索引完成"，真实索引由后端 Worker 异步完成（v0.6 已接入 Qdrant 原生 BM25 + Dense 混合索引与查询侧 query-role Embedding），列表/详情可刷新看到 `ready`、`chunk_count` 与 `indexed_at`。
+v0.7.0 前端：会话工作区新增提问输入框（≤500 字、Enter 发送）、流式回答草稿与结构化来源展示；`src/api/answer-stream.ts` 帧安全 SSE 解析（UTF-8 任意分片、ping、单终止）；生成中禁止同会话二次发送；错误安全展示（AbortError 不伪装服务端错误）；切换会话/退出时中止流。上传成功文案保持"已接收，等待后台索引完成"，真实索引由后端 Worker 异步完成（v0.6 已接入 Qdrant 原生 BM25 + Dense 混合索引与查询侧 query-role Embedding），列表/详情可刷新看到 `ready`、`chunk_count` 与 `indexed_at`。
 
 v0.5.0 前端：管理员知识库页面保持 v0.4 功能；上传成功文案更新为"已接收，等待后台索引完成"。
 

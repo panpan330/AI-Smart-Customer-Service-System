@@ -28,7 +28,7 @@ def is_missing_or_placeholder(value: str) -> bool:
 
 async def check_llm_config(settings: Settings) -> None:
     required = (
-        settings.qwen_api_key,
+        settings.qwen_api_key.get_secret_value(),
         settings.qwen_base_url,
         settings.qwen_primary_model,
         settings.qwen_aux_model,

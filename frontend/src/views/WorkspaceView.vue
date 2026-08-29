@@ -114,6 +114,17 @@ function onLogout(): void {
   auth.logout()
 }
 
+function onSendQuestion(): void {
+  void store.sendQuestion()
+}
+
+function onKeydownEnter(event: KeyboardEvent): void {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault()
+    onSendQuestion()
+  }
+}
+
 // 路由深链：/sessions/:session_id 加载指定会话；/ 为无选中会话状态
 watch(
   () => route.params.session_id,
@@ -427,6 +438,60 @@ onMounted(() => {
               {{ store.loadingMore.value ? '加载中…' : '加载更多' }}
             </button>
           </div>
+
+          <div
+            v-if="store.streamPhase.value !== 'idle'"
+            class="stream-panel"
+            data-test="stream-panel"
+          >
+            <div
+              v-if="store.streamedContent.value"
+              class="stream-draft"
+              data-test="stream-draft"
+            >
+              <p class="content">{{ store.streamedContent.value }}</p>
+            </div>
+            <div v-if="store.streamSources.value.length" class="stream-sources" data-test="stream-sources">
+              <div
+                v-for="c in store.streamSources.value"
+                :key="c.source_no"
+                class="source-item"
+                data-test="source-item"
+              >
+                <span class="source-key">{{ c.citation_key }}</span>
+                <span class="source-name">{{ c.document_name }}</span>
+                <span v-if="c.heading" class="source-heading">{{ c.heading }}</span>
+                <p class="source-snippet">{{ c.snippet }}</p>
+              </div>
+            </div>
+            <div v-if="store.answerError.value" class="error" data-test="answer-error">
+              {{ store.answerError.value }}
+            </div>
+          </div>
+
+          <form class="question-bar" data-test="question-bar" @submit.prevent="onSendQuestion">
+            <textarea
+              v-model="store.questionDraft.value"
+              class="question-input"
+              rows="2"
+              maxlength="500"
+              placeholder="输入问题（最多 500 字），Enter 发送，Shift+Enter 换行"
+              :disabled="store.sendingQuestion.value"
+              data-test="question-input"
+              @keydown="onKeydownEnter"
+            ></textarea>
+            <button
+              type="submit"
+              class="btn primary"
+              :disabled="
+                store.sendingQuestion.value ||
+                !store.questionDraft.value.trim()
+              "
+              data-test="send-question"
+            >
+              {{ store.sendingQuestion.value ? '回答中…' : '发送' }}
+            </button>
+          </form>
         </div>
       </template>
     </main>
@@ -654,6 +719,65 @@ onMounted(() => {
 }
 .load-more {
   text-align: center;
+}
+.stream-panel {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 12px 0;
+  border-top: 1px solid #e2e8f0;
+}
+.stream-draft {
+  background: #eff6ff;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.stream-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.source-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+.source-key {
+  font-weight: 600;
+  color: #2563eb;
+  margin-right: 6px;
+}
+.source-name {
+  font-weight: 600;
+}
+.source-heading {
+  color: #64748b;
+  margin-left: 6px;
+}
+.source-snippet {
+  margin: 4px 0 0;
+  color: #475569;
+  white-space: pre-wrap;
+}
+.question-bar {
+  max-width: 760px;
+  margin: 12px auto 0;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.question-input {
+  flex: 1;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 14px;
+  font-family: inherit;
+}
+.question-input:disabled {
+  background: #f1f5f9;
 }
 @media (max-width: 720px) {
   .workspace {

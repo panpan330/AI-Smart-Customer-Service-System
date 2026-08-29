@@ -334,3 +334,126 @@ describe('useSessionStore', () => {
     expect(store.hasMore.value).toBe(false)
   })
 })
+
+describe('sendQuestion', () => {
+  let store: ReturnType<typeof useSessionStore>
+
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    useAuth().token.value = 'tok'
+    store = useSessionStore()
+    store.clear()
+  })
+
+  function sseResponse(events: string): Response {
+    const encoder = new TextEncoder()
+    return {
+      ok: true,
+      status: 200,
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(events))
+          controller.close()
+        },
+      }),
+    } as unknown as Response
+  }
+
+  const sessionDetail = () =>
+    jsonResponse({
+      data: {
+        id: 's1',
+        title: '会话',
+        status: 'active',
+        message_count: 1,
+        last_message_at: null,
+        created_at: '2026-08-29T02:35:00.000Z',
+        updated_at: '2026-08-29T02:35:00.000Z',
+      },
+      request_id: 'r',
+    })
+  const emptyMessages = () =>
+    jsonResponse({
+      data: { items: [], has_more: false, next_after_sequence_no: 0 },
+      request_id: 'r',
+    })
+
+  it('streams deltas, sources and refreshes history on done', async () => {
+    stubFetch({
+      '/answers/stream': () =>
+        sseResponse(
+          'event: meta\nid: r:1\ndata: {"run_id":"r","replayed":false,"quota":null}\n\n' +
+            'event: status\nid: r:2\ndata: {"status":"retrieving"}\n\n' +
+            'event: delta\nid: r:3\ndata: {"content":"保修 24 个月[S1]。"}\n\n' +
+            'event: delta\nid: r:4\ndata: {"content":"延保 199 元[S1]。"}\n\n' +
+            'event: sources\nid: r:5\ndata: {"items":[{"source_no":1,"citation_key":"S1","document_id":"d","document_name":"a.txt","snippet":"片段","heading":null,"page_start":null,"page_end":null}]}\n\n' +
+            'event: usage\nid: r:6\ndata: {"tokens":8,"quota_remaining":null}\n\n' +
+            'event: done\nid: r:7\ndata: {"status":"completed","reason":"normal"}\n\n',
+        ),
+      '/api/v1/sessions/s1': sessionDetail,
+      '/api/v1/sessions/s1/messages?after_sequence_no=0&limit=50': emptyMessages,
+    })
+    store.activeSessionId.value = 's1'
+    store.questionDraft.value = '保修期多久'
+    await store.sendQuestion()
+    expect(store.streamedContent.value).toBe('保修 24 个月[S1]。延保 199 元[S1]。')
+    expect(store.streamSources.value).toHaveLength(1)
+    expect(store.streamSources.value[0].document_name).toBe('a.txt')
+    expect(store.streamPhase.value).toBe('done')
+    expect(store.sendingQuestion.value).toBe(false)
+    expect(store.questionDraft.value).toBe('')
+  })
+
+  it('shows safe error message on stream error event', async () => {
+    stubFetch({
+      '/answers/stream': () =>
+        sseResponse(
+          'event: error\nid: r:2\ndata: {"request_id":"req","run_id":"r","phase":"generating","partial_answer_saved":true,"error":{"code":"LLM_RATE_LIMITED","message":"模型请求被限流","retryable":true}}\n\n',
+        ),
+      '/api/v1/sessions/s1': sessionDetail,
+      '/api/v1/sessions/s1/messages?after_sequence_no=0&limit=50': emptyMessages,
+    })
+    store.activeSessionId.value = 's1'
+    store.questionDraft.value = '问题'
+    await store.sendQuestion()
+    expect(store.answerError.value).toBe('模型请求被限流')
+    expect(store.streamPhase.value).toBe('error')
+    expect(store.sendingQuestion.value).toBe(false)
+  })
+
+  it('non-2xx JSON error surfaces safely', async () => {
+    stubFetch({
+      '/answers/stream': () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'SESSION_BUSY',
+              message: '该会话正在生成回答',
+              details: {},
+              retryable: false,
+            },
+            request_id: 'r',
+          },
+          409,
+        ),
+    })
+    store.activeSessionId.value = 's1'
+    store.questionDraft.value = '问题'
+    await store.sendQuestion()
+    expect(store.answerError.value).toBe('该会话正在生成回答')
+    expect(store.streamPhase.value).toBe('error')
+  })
+
+  it('AbortError is not shown as a server error', async () => {
+    stubFetch({
+      '/answers/stream': () => {
+        throw new DOMException('aborted', 'AbortError')
+      },
+    })
+    store.activeSessionId.value = 's1'
+    store.questionDraft.value = '问题'
+    await store.sendQuestion()
+    expect(store.answerError.value).toBeNull()
+    expect(store.streamPhase.value).toBe('idle')
+  })
+})

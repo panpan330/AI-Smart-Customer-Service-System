@@ -1,6 +1,10 @@
 """ORM models for all business tables. Importing this module registers
 every table on Base.metadata (used by tests and schema introspection)."""
 
+from app.db.models.answer_run import (
+    AnswerRun,
+    AnswerRunStatus,
+)
 from app.db.models.chat_session import (
     ChatSession,
     ChatSessionStatus,
@@ -30,13 +34,20 @@ from app.db.models.message import (
     MessageRole,
     MessageStatus,
 )
+from app.db.models.message_citation import MessageCitation
 from app.db.models.message_feedback import (
     FeedbackRating,
     MessageFeedback,
 )
+from app.db.models.retrieval_result import (
+    RetrievalDecision,
+    RetrievalResultRow,
+)
 from app.db.models.user import User, UserRole, UserStatus, utc_now
 
 __all__ = [
+    "AnswerRun",
+    "AnswerRunStatus",
     "ChatSession",
     "ChatSessionStatus",
     "Document",
@@ -53,9 +64,12 @@ __all__ = [
     "KnowledgeBase",
     "KnowledgeBaseStatus",
     "Message",
+    "MessageCitation",
     "MessageFeedback",
     "MessageRole",
     "MessageStatus",
+    "RetrievalDecision",
+    "RetrievalResultRow",
     "User",
     "UserRole",
     "UserStatus",

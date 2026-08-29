@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 
+import { streamAnswer, type AnswerEvent } from '../api/answer-stream'
 import {
   ApiError,
   createSession as apiCreateSession,
@@ -11,6 +12,7 @@ import {
 } from '../api/client'
 import type {
   ChatMessage,
+  Citation,
   FeedbackPayload,
   PaginationMeta,
   SessionDetail,
@@ -36,7 +38,16 @@ const messagesError = ref<string | null>(null)
 const loadingMore = ref(false)
 const savingFeedbackIds = ref<Set<string>>(new Set())
 
+// v0.7 answer streaming state
+const questionDraft = ref('')
+const sendingQuestion = ref(false)
+const answerError = ref<string | null>(null)
+const streamedContent = ref('')
+const streamSources = ref<Citation[]>([])
+const streamPhase = ref<'idle' | 'streaming' | 'done' | 'error'>('idle')
+
 let messagesAbort: AbortController | null = null
+let answerAbort: AbortController | null = null
 
 export function useSessionStore() {
   const auth = useAuth()
@@ -80,6 +91,7 @@ export function useSessionStore() {
   }
 
   async function openSession(id: string): Promise<void> {
+    abortAnswer()
     messagesAbort?.abort()
     messagesAbort = new AbortController()
     activeSessionId.value = id
@@ -184,6 +196,79 @@ export function useSessionStore() {
     }
   }
 
+  // ---- v0.7 answer streaming ----
+
+  function onAnswerEvent(event: AnswerEvent): void {
+    if (event.event === 'delta') {
+      const data = event.data as { content?: string }
+      if (typeof data.content === 'string') {
+        streamedContent.value += data.content
+      }
+    } else if (event.event === 'sources') {
+      const data = event.data as { items?: Citation[] }
+      if (Array.isArray(data.items)) {
+        streamSources.value = data.items
+      }
+    } else if (event.event === 'error') {
+      const data = event.data as {
+        error?: { message?: string }
+      }
+      answerError.value = data.error?.message ?? '回答未完成'
+      streamPhase.value = 'error'
+    } else if (event.event === 'done') {
+      streamPhase.value = 'done'
+    }
+  }
+
+  async function sendQuestion(): Promise<void> {
+    const question = questionDraft.value.trim()
+    if (
+      !question ||
+      !activeSessionId.value ||
+      sendingQuestion.value ||
+      !auth.token.value
+    ) {
+      return
+    }
+    sendingQuestion.value = true
+    answerError.value = null
+    streamedContent.value = ''
+    streamSources.value = []
+    streamPhase.value = 'streaming'
+    answerAbort = new AbortController()
+    const sessionId = activeSessionId.value
+    try {
+      await streamAnswer(
+        sessionId,
+        question,
+        auth.token.value,
+        answerAbort.signal,
+        onAnswerEvent,
+      )
+      questionDraft.value = ''
+      if ((streamPhase.value as unknown as string) !== 'error') {
+        // 正常/兜底终止：刷新历史，引用与终态文本可见
+        await openSession(sessionId)
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        streamPhase.value = 'idle'
+        return
+      }
+      answerError.value =
+        err instanceof Error && err.message ? err.message : '回答未完成'
+      streamPhase.value = 'error'
+    } finally {
+      sendingQuestion.value = false
+      answerAbort = null
+    }
+  }
+
+  function abortAnswer(): void {
+    answerAbort?.abort()
+    answerAbort = null
+  }
+
   function clear(): void {
     sessions.value = []
     sessionsMeta.value = null
@@ -201,8 +286,16 @@ export function useSessionStore() {
     messagesError.value = null
     loadingMore.value = false
     savingFeedbackIds.value = new Set()
+    questionDraft.value = ''
+    sendingQuestion.value = false
+    answerError.value = null
+    streamedContent.value = ''
+    streamSources.value = []
+    streamPhase.value = 'idle'
     messagesAbort?.abort()
     messagesAbort = null
+    answerAbort?.abort()
+    answerAbort = null
   }
 
   return {
@@ -222,12 +315,20 @@ export function useSessionStore() {
     messagesError,
     loadingMore,
     savingFeedbackIds,
+    questionDraft,
+    sendingQuestion,
+    answerError,
+    streamedContent,
+    streamSources,
+    streamPhase,
     loadSessions,
     createSession,
     openSession,
     loadMoreMessages,
     saveFeedback,
     removeFeedback,
+    sendQuestion,
+    abortAnswer,
     clear,
   }
 }

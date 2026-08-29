@@ -17,7 +17,7 @@ def _scripts():
 class TestMigration0003:
     def test_revision_chain(self):
         heads = _scripts().get_heads()
-        assert heads == ["3f6c9d2e1a4b"]
+        assert heads == ["9f4a7c2d1b6e"]
         rev = _scripts().get_revision("27b9b0125f7d")
         assert rev.down_revision == "5bacd344b4eb"
         next_rev = _scripts().get_revision("3f6c9d2e1a4b")

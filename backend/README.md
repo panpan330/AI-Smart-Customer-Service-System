@@ -1,4 +1,6 @@
-# AI Customer Service — Backend (v0.6.0)
+# AI Customer Service — Backend (v0.7.0)
+
+v0.7.0 后端：在 v0.6 混合检索底座之上新增单轮核心 RAG：`POST /sessions/{id}/answers/stream`（POST SSE）、接收事务（UUID 幂等键/请求哈希/同会话单活跃回答/知识库选择）、独立 Evidence Gate 与 `rag-system-v1` 冻结 Prompt、真实 Qwen Max 非思考模式流式生成（httpx 原生，无 SDK）、增量 Citation 校验（`[S#]` 与数字锚点）、`answer_runs`/`retrieval_results`/`message_citations` 三表持久化、固定兜底话术与断连终态；`/health/ready` 新增 `llm_config=configured`（Qwen 已配置时）。
 
 v0.6.0 后端：在 v0.5 真实 Dense 入库闭环之上新增 Qdrant 原生 BM25 稀疏索引与受控混合重建。新增：命名 Dense `dense`（1024 维 Cosine）+ 命名 Sparse `bm25`（`qdrant/bm25`、multilingual、IDF Modifier、禁用 stemming/stopwords 的语言中立配置；见下方 1.18.2 兼容编码说明）的混合 Collection；v0.5 → v0.6 可恢复重建状态机（旧 ACTIVE 继续服务、BUILDING 混合版本、READY 文档重建任务、PROCESSING 任务改绑、对账后单事务原子切换、旧版本 RETIRED 保留）；查询侧 DashScope `text_type=query`（冻结英文 instruct，只在查询请求发送）；`app/ai/retrieval/` 内部 HybridRetriever（Dense/BM25 两路并发召回、精确相同 Filter、Payload 白名单校验、应用层确定性 RRF 融合、精确内容去重、内部检索诊断）；本地 `app.cli.indexes`（只读 status + 精确 retry-failed）。本版不新增公开检索/问答 API，不调用 Qwen，无 RAG 生成、门控、引用或 SSE。
 

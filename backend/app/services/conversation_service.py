@@ -1,6 +1,7 @@
 """Conversation use cases: sessions, cursor history, internal message persistence."""
 
 import re
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -114,6 +115,12 @@ class ConversationService:
         feedbacks = await self._repo.feedback_for_messages(
             user_id, [m.id for m in page_rows]
         )
+        assistant_ids = [m.id for m in page_rows if m.role == "ASSISTANT"]
+        from app.repositories.answer_repository import AnswerRepository
+
+        citation_groups = await AnswerRepository(
+            self._session
+        ).citations_for_messages(assistant_ids)
         items = [
             build_message_out(
                 id=m.id,
@@ -129,6 +136,7 @@ class ConversationService:
                     if m.id in feedbacks
                     else None
                 ),
+                citations=_citation_outs(citation_groups.get(m.id, [])),
             )
             for m in page_rows
         ]
@@ -192,10 +200,37 @@ class ConversationService:
             if status != "COMPLETED" or finish_reason is not None:
                 raise ValueError("USER 消息必须为 COMPLETED 且 finish_reason 为空")
             return
+        # v0.7 状态-完成原因约束：COMPLETED 只允许 NORMAL/FALLBACK；
+        # FAILED 必须 ERROR；CANCELLED 必须 CLIENT_DISCONNECTED；
+        # PENDING/STREAMING 无 finish reason。
         if status == "COMPLETED":
             if not content:
                 raise ValueError("COMPLETED AI 消息正文不能为空")
-            if finish_reason not in ("NORMAL", "FALLBACK", "ERROR", "CLIENT_DISCONNECTED"):
-                raise ValueError("COMPLETED AI 消息必须提供合法的 finish_reason")
+            if finish_reason not in ("NORMAL", "FALLBACK"):
+                raise ValueError("COMPLETED AI 消息只允许 NORMAL/FALLBACK 完成原因")
+        elif status == "FAILED":
+            if finish_reason != "ERROR":
+                raise ValueError("FAILED AI 消息必须携带 ERROR 完成原因")
+        elif status == "CANCELLED":
+            if finish_reason != "CLIENT_DISCONNECTED":
+                raise ValueError("CANCELLED AI 消息必须携带 CLIENT_DISCONNECTED 完成原因")
         elif finish_reason is not None:
-            raise ValueError("非 COMPLETED 消息不应携带 finish_reason")
+            raise ValueError("PENDING/STREAMING 消息不应携带 finish_reason")
+
+
+def _citation_outs(citations: list[Any]) -> list[Any]:
+    from app.schemas.message import CitationOut
+
+    return [
+        CitationOut(
+            source_no=citation.source_no,
+            citation_key=citation.citation_key,
+            document_id=citation.document_id,
+            document_name=citation.document_name_snapshot,
+            snippet=citation.snippet_snapshot,
+            heading=citation.heading_snapshot,
+            page_start=citation.page_start,
+            page_end=citation.page_end,
+        )
+        for citation in citations
+    ]

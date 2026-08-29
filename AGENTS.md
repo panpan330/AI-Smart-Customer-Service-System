@@ -33,20 +33,24 @@ Follow the current user message and the active version instruction under `docs/i
 
 Determine the current accepted release from the latest annotated version tag, Git history, `项目说明.md`, and `docs/DEVELOPMENT_ROADMAP.md`; do not treat a hard-coded historical hash in an instruction file as the latest release forever.
 
-The accepted `v0.6.0` baseline contains all accepted `v0.5.0` capabilities (health checks, authentication, sessions/messages/feedback, multi-knowledge-base administration, safe TXT/Markdown upload and parsing, deterministic Chunk persistence, real DashScope Dense Embedding, Qdrant Dense indexing, MySQL-persistent document jobs with lease/fence/retry mechanics, a production INDEX handler, and synchronized Qdrant/Chunk/file deletion) plus: Qdrant native BM25 sparse indexing, named Dense/Sparse hybrid collections, the controlled v0.5 → v0.6 rebuild with atomic activation, query-role DashScope Embedding, parallel Dense/BM25 recall, deterministic application-level RRF, exact content deduplication, and internal retrieval diagnostics.
+The accepted `v0.7.0` baseline contains all accepted `v0.5.0`/`v0.6.0` capabilities (health checks, authentication, sessions/messages/feedback, multi-knowledge-base administration, safe TXT/Markdown upload and parsing, deterministic Chunk persistence, real DashScope Dense Embedding, Qdrant Dense and native BM25 sparse indexing, named Dense/Sparse hybrid collections, controlled Dense-to-hybrid rebuild with atomic activation, query-role DashScope Embedding, parallel Dense/BM25 recall, deterministic application-level RRF, exact content deduplication, and internal retrieval diagnostics) plus: single-turn core RAG (`POST /sessions/{id}/answers/stream`), real Qwen Max non-thinking streaming generation, POST SSE with heartbeats and replay, idempotent accept transactions with single-active-answer sessions, an explicit Evidence Gate, the frozen `rag-system-v1` prompt, incremental citation validation, structured citation snapshots, fallback answers without model calls, and deterministic terminal states (including client disconnect).
 
-It does not yet contain RAG generation, Evidence Guard, Qwen answer calls, SSE answers, a public Q&A interface, multi-turn context, quotas, intent recognition, follow-up suggestions, PDF, OCR, or multimodal behavior. Only represent v0.7.0 capabilities as accepted after their implementation has passed Codex acceptance and the annotated release tag exists.
+It does not yet contain multi-turn context, query rewriting, daily quotas, intent recognition, automatic knowledge-base routing, follow-up suggestions, the full Evidence Guard, PDF, OCR, or multimodal behavior. Only represent v0.8.0 capabilities as accepted after their implementation has passed Codex acceptance and the annotated release tag exists.
 
 ## 5. Normal execution protocol
 
 1. Read this file and the active version instruction completely.
 2. Perform the instruction's read-only baseline checks before edits.
-3. Maintain a short internal task list and execute directly. Do not ask for section-by-section design confirmation.
-4. Stay inside the frozen version boundary. Do not add adjacent features or speculative abstractions.
-5. Reuse existing patterns and dependencies before proposing new ones.
-6. Implement code, tests, real local integration, self-review, fixes, and cleanup yourself.
-7. Distinguish mocked tests, real local integration, and unverified claims in the final report.
-8. Stop after the required report. Do not begin the next version.
+3. Read only the files routed by the active instruction first. Expand the read set only when a concrete dependency, failure, or contract reference requires it; do not repeatedly rescan the whole repository.
+4. Classify the version risk as A (metadata/docs), B (isolated behavior), or C (migration, concurrency, security, streaming, external AI, or cross-store consistency). Use the verification depth required by the active instruction for that class.
+5. Maintain a short internal task list and execute directly. Do not ask for section-by-section design confirmation and do not create a second implementation plan beside the frozen instruction.
+6. Stay inside the frozen version boundary. Do not add adjacent features, speculative abstractions, unrelated refactors, or formatting sweeps.
+7. Reuse existing patterns and dependencies before proposing new ones. Search before creating parallel helpers, models, clients, or error types.
+8. During development run focused tests for the changed slice. Run related subsystem regression after the slice is stable, then one complete required regression near the end. After a late fix, rerun the affected checks and only the complete suite required by the active instruction.
+9. Combine real integration scenarios into the smallest safe fixture and lifecycle. Do not repeat paid model calls merely to reproduce evidence already proven by deterministic tests.
+10. Implement code, tests, required real integration, self-review, fixes, and cleanup yourself.
+11. Distinguish mocked tests, real local integration, and unverified claims in the final report. Report command summaries and exact counts once; do not paste long successful logs or duplicate unchanged reports.
+12. Stop after the required report. Do not begin the next version.
 
 Do not invoke Superpowers, Goal Mode, subagents, autonomous memory, or additional planning workflows unless the active version instruction explicitly asks for them. A concise internal checklist is allowed. These restrictions prevent duplicate planning and do not lower verification standards.
 

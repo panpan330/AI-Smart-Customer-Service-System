@@ -1,6 +1,6 @@
 """Knowledge base data access with aggregate document counts (no N+1)."""
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.document import Document, DocumentStatus
@@ -112,3 +112,21 @@ class KnowledgeBaseRepository:
         result = await self._session.execute(stmt)
         row = result.first()
         return (int(row.total), int(row.ready or 0))
+
+    async def list_answerable_ids(self) -> list[str]:
+        """ACTIVE knowledge bases with at least one READY document (v0.7)."""
+        stmt = (
+            select(KnowledgeBase.id)
+            .where(
+                KnowledgeBase.status == "ACTIVE",
+                exists(
+                    select(Document.id).where(
+                        Document.knowledge_base_id == KnowledgeBase.id,
+                        Document.status == DocumentStatus.READY.value,
+                    )
+                ),
+            )
+            .order_by(KnowledgeBase.created_at.asc(), KnowledgeBase.id.asc())
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())

@@ -1,0 +1,743 @@
+"""Answer use cases (v0.7 §4/§5/§9): accept transaction, state machine, SSE stream.
+
+The accept transaction is short and serialized by the session row lock; every
+phase/checkpoint after that uses a fresh short session — no MySQL transaction
+is ever held during retrieval or generation. Terminal persistence is bounded
+with `asyncio.shield` under request cancellation. The stream is an async
+generator of SSE events; the router only converts it to a StreamingResponse.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.ai.providers.qwen import QwenProviderError
+from app.ai.rag.citations import CitationValidationError, collapse_whitespace
+from app.ai.rag.orchestrator import (
+    PingToken,
+    RAGOrchestrator,
+    RetrievalOutcome,
+)
+from app.ai.rag.prompt import PROMPT_VERSION
+from app.core.config import Settings
+from app.core.errors import (
+    IdempotencyKeyReusedError,
+    IdempotentRequestTerminalError,
+    KnowledgeBaseSelectionRequiredError,
+    RequestInProgressError,
+    SessionBusyError,
+    SessionNotFoundError,
+)
+from app.db.models.answer_run import AnswerRun
+from app.db.models.message import Message
+from app.db.models.user import utc_now
+from app.repositories.answer_repository import AnswerRepository
+from app.repositories.conversation_repository import ConversationRepository
+from app.repositories.knowledge_base_repository import KnowledgeBaseRepository
+
+logger = logging.getLogger(__name__)
+
+FALLBACK_TEXT = (
+    "抱歉，我在当前知识库中没有找到足够可靠的信息，暂时无法回答这个问题。"
+    "你可以换一种问法，或联系人工客服获取帮助。"
+)
+
+_ACTIVE_STATUSES = ("ACCEPTED", "RETRIEVING", "GENERATING")
+_SNIPPET_MAX_CHARS = 300
+
+
+class RunNotFoundError(Exception):
+    """Safe 404 for an unknown/foreign answer run."""
+
+    def __init__(self) -> None:
+        super().__init__("ANSWER_RUN_NOT_FOUND")
+        self.code = "ANSWER_RUN_NOT_FOUND"
+
+
+class ClientDisconnectedError(Exception):
+    """The client closed the stream; terminal state must be persisted."""
+
+
+@dataclass(frozen=True)
+class CitationOut:
+    source_no: int
+    citation_key: str
+    document_id: str | None
+    document_name: str
+    snippet: str
+    heading: str | None
+    page_start: int | None
+    page_end: int | None
+
+
+@dataclass(frozen=True)
+class ReplayData:
+    content: str
+    finish_reason: str
+    citations: tuple[CitationOut, ...]
+    tokens: int | None
+
+
+@dataclass(frozen=True)
+class AcceptOutcome:
+    run_id: str
+    replay: ReplayData | None = None
+
+
+@dataclass(frozen=True)
+class SSEEvent:
+    event: str
+    seq: int
+    data: dict[str, Any]
+
+
+class AnswerService:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        orchestrator: RAGOrchestrator,
+    ) -> None:
+        self._factory = session_factory
+        self._settings = settings
+        self._orchestrator = orchestrator
+
+    # ---- request hashing ----
+
+    @staticmethod
+    def request_hash_of(session_id: str, question: str) -> str:
+        canonical = json.dumps(
+            {"session_id": session_id, "question": question.strip()},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(canonical).hexdigest()
+
+    # ---- accept transaction ----
+
+    async def accept(
+        self,
+        user_id: str,
+        session_id: str,
+        question: str,
+        idempotency_key: str,
+        request_hash: str,
+    ) -> AcceptOutcome:
+        """Short transaction: idempotency, session lock, stale recovery, KB pick."""
+        cleaned = question.strip()
+        async with self._factory() as session:
+            answer_repo = AnswerRepository(session)
+            conv_repo = ConversationRepository(session)
+            kb_repo = KnowledgeBaseRepository(session)
+
+            existing = await answer_repo.get_by_idempotency(user_id, idempotency_key)
+            if existing is not None:
+                return await self._handle_existing(session, existing, request_hash)
+
+            locked = await conv_repo.lock_session(user_id, session_id)
+            if locked is None or locked.status != "ACTIVE":
+                raise SessionNotFoundError()
+            # 锁会话后再次查询：并发竞态由会话行锁串行化
+            existing = await answer_repo.get_by_idempotency(user_id, idempotency_key)
+            if existing is not None:
+                return await self._handle_existing(session, existing, request_hash)
+
+            now = utc_now()
+            stale_before = now - timedelta(
+                seconds=self._settings.answer_run_stale_seconds
+            )
+            await answer_repo.recover_stale_runs(session_id, stale_before, now)
+
+            active = await answer_repo.get_active_run(session_id)
+            if active is not None:
+                raise SessionBusyError()
+
+            kb_ids = await kb_repo.list_answerable_ids()
+            if len(kb_ids) > 1:
+                raise KnowledgeBaseSelectionRequiredError()
+            routed = [kb_ids[0]] if kb_ids else []
+
+            max_seq = await conv_repo.max_sequence_no(session_id)
+            user_seq = (max_seq or 0) + 1
+            user_message = await conv_repo.insert_message(
+                session_id=session_id,
+                sequence_no=user_seq,
+                role="USER",
+                content=cleaned,
+                status="COMPLETED",
+                intent_code=None,
+                finish_reason=None,
+                created_at=now,
+            )
+            assistant_message = await conv_repo.insert_message(
+                session_id=session_id,
+                sequence_no=user_seq + 1,
+                role="ASSISTANT",
+                content="",
+                status="PENDING",
+                intent_code=None,
+                finish_reason=None,
+                created_at=now,
+            )
+            run = await answer_repo.create_run(
+                user_id=user_id,
+                session_id=session_id,
+                user_message_id=user_message.id,
+                assistant_message_id=assistant_message.id,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+                prompt_version=PROMPT_VERSION,
+                retrieval_query=cleaned,
+                routed_knowledge_base_ids=routed,
+                started_at=now,
+            )
+            await conv_repo.touch_session(session_id, now)
+            await session.commit()
+            return AcceptOutcome(run_id=run.id, replay=None)
+
+    async def _handle_existing(
+        self,
+        session: AsyncSession,
+        existing: AnswerRun,
+        request_hash: str,
+    ) -> AcceptOutcome:
+        if existing.request_hash != request_hash:
+            raise IdempotencyKeyReusedError()
+        if existing.status in _ACTIVE_STATUSES:
+            raise RequestInProgressError(existing.id)
+        if existing.status in ("FAILED", "CANCELLED"):
+            raise IdempotentRequestTerminalError()
+        replay = await self._load_replay(session, existing)
+        return AcceptOutcome(run_id=existing.id, replay=replay)
+
+    async def _load_replay(
+        self, session: AsyncSession, run: AnswerRun
+    ) -> ReplayData:
+        repo = AnswerRepository(session)
+        content = ""
+        if run.assistant_message_id is not None:
+            message = await session.get(Message, run.assistant_message_id)
+            if message is not None:
+                content = message.content or ""
+        citations = await repo.citations_for_messages(
+            [run.assistant_message_id] if run.assistant_message_id else []
+        )
+        items = tuple(
+            _citation_out(c)
+            for c in citations.get(run.assistant_message_id or "", [])
+        )
+        tokens = None
+        if run.input_tokens is not None or run.output_tokens is not None:
+            tokens = (run.input_tokens or 0) + (run.output_tokens or 0)
+        return ReplayData(
+            content=content,
+            finish_reason="fallback" if run.status == "FALLBACK" else "normal",
+            citations=items,
+            tokens=tokens,
+        )
+
+    # ---- streaming execution ----
+
+    async def stream_answer(
+        self,
+        user_id: str,
+        run_id: str,
+        *,
+        request_id: str,
+        is_disconnected: Callable[[], Any],
+    ) -> AsyncIterator[SSEEvent]:
+        """Drive one answer run and yield SSE events until a single terminator."""
+        seq = 0
+
+        def next_event(event: str, data: dict[str, Any]) -> SSEEvent:
+            nonlocal seq
+            seq += 1
+            return SSEEvent(event=event, seq=seq, data=data)
+
+        run = await self._load_run(user_id, run_id)
+        if run is None:
+            raise RunNotFoundError()
+        if run.status in ("COMPLETED", "FALLBACK"):
+            async for event in self._replay_events(run, next_event):
+                yield event
+            return
+        if run.status != "ACCEPTED":
+            raise RequestInProgressError(run.id)
+
+        yield next_event("meta", {"run_id": run.id, "replayed": False, "quota": None})
+        yield next_event("status", {"status": "retrieving"})
+
+        # 进入检索前提交 RETRIEVING（短事务，不持有锁等待网络）
+        async with self._factory() as session:
+            repo = AnswerRepository(session)
+            run = await repo.get_run(run_id)
+            if run is None or run.status != "ACCEPTED":
+                raise RequestInProgressError(run_id)
+            await repo.mark_retrieving(
+                run, index_version_id=None, retrieval_config_version=None, now=utc_now()
+            )
+            await session.commit()
+
+        question = run.retrieval_query or ""
+        routed = list(run.routed_knowledge_base_ids or [])
+        kb_id = routed[0] if routed else None
+
+        # 检索（无事务）
+        if kb_id is None:
+            outcome = None
+        else:
+            outcome = await self._orchestrator.retrieve(kb_id, question)
+
+        # 写检索状态与门控决策（短事务）
+        answerable = outcome is not None and outcome.answerable
+        async with self._factory() as session:
+            repo = AnswerRepository(session)
+            run = await repo.get_run(run_id)
+            if run is None or run.status != "RETRIEVING":
+                raise RequestInProgressError(run_id)
+            if outcome is not None:
+                run.index_version_id = outcome.result.index_version_id
+                run.retrieval_config_version = outcome.result.retrieval_config_version
+                await self._persist_retrieval(session, repo, run, outcome)
+            if answerable:
+                assert outcome is not None
+                await repo.mark_generating(
+                    run,
+                    llm_provider="dashscope",
+                    llm_model=self._settings.qwen_primary_model,
+                    retrieved_count=len(outcome.result.candidates),
+                    selected_source_count=len(outcome.selection.selected),
+                    now=utc_now(),
+                )
+            await session.commit()
+
+        if outcome is None or not outcome.answerable:
+            async for event in self._fallback_events(run, next_event):
+                yield event
+            return
+
+        yield next_event("status", {"status": "generating"})
+
+        # 生成（无事务，逐句段校验后输出 + 轻量检查点）
+        partial = ""
+        outcome_holder: list[Any] = []
+        try:
+            async for item in self._orchestrator.generate(
+                question,
+                outcome.selection,
+                run_id=run_id,
+                outcome_holder=outcome_holder,
+            ):
+                if isinstance(item, PingToken):
+                    yield next_event("ping", {})
+                    continue
+                if await is_disconnected():
+                    raise ClientDisconnectedError()
+                # 先追加检查点再输出：断连发生在 yield 点时已持久化该句段
+                partial += item
+                await self._checkpoint_content(run_id, partial)
+                yield next_event("delta", {"content": item})
+        except ClientDisconnectedError:
+            await self._terminate_cancelled(run_id, partial)
+            return
+        except asyncio.CancelledError:
+            await self._terminate_cancelled(run_id, partial)
+            raise
+        except GeneratorExit:
+            # 客户端中止 fetch：async generator 关闭在 yield 点抛 GeneratorExit
+            await self._terminate_cancelled(run_id, partial)
+            raise
+        except CitationValidationError as exc:
+            await self._terminate_failed(run_id, partial, exc.code, "回答引用校验失败")
+            yield next_event(
+                "error",
+                self._error_event(
+                    request_id, run_id, "generating", True, exc.code,
+                    "回答引用校验失败", False,
+                ),
+            )
+            return
+        except QwenProviderError as exc:
+            await self._terminate_failed(run_id, partial, exc.code, exc.safe_message)
+            yield next_event(
+                "error",
+                self._error_event(
+                    request_id, run_id, "generating", bool(partial),
+                    exc.code, exc.safe_message, exc.retryable,
+                ),
+            )
+            return
+
+        generation = outcome_holder[0] if outcome_holder else None
+        used_source_ids = generation.used_source_ids if generation else frozenset()
+        final_content = partial
+
+        # 完成：同一事务写正文、引用、usage、COMPLETED
+        completed = await self._complete_run(
+            run_id,
+            final_content,
+            used_source_ids,
+            outcome,
+            generation,
+        )
+        yield next_event(
+            "sources",
+            {"items": [vars(item) for item in completed.citations]},
+        )
+        yield next_event(
+            "suggestions",
+            {"items": [], "status": "skipped"},
+        )
+        yield next_event(
+            "usage",
+            {"tokens": completed.tokens, "quota_remaining": None},
+        )
+        yield next_event(
+            "done",
+            {"status": "completed", "reason": "normal"},
+        )
+
+    async def _replay_events(
+        self,
+        run: AnswerRun,
+        next_event: Callable[[str, dict[str, Any]], SSEEvent],
+    ) -> AsyncIterator[SSEEvent]:
+        async with self._factory() as session:
+            replay = await self._load_replay(session, run)
+        yield next_event("meta", {"run_id": run.id, "replayed": True, "quota": None})
+        yield next_event("delta", {"content": replay.content})
+        yield next_event(
+            "sources",
+            {"items": [vars(item) for item in replay.citations]},
+        )
+        yield next_event(
+            "suggestions",
+            {"items": [], "status": "skipped"},
+        )
+        yield next_event(
+            "usage",
+            {"tokens": replay.tokens, "quota_remaining": None},
+        )
+        yield next_event(
+            "done",
+            {
+                "status": "fallback" if run.status == "FALLBACK" else "completed",
+                "reason": replay.finish_reason,
+            },
+        )
+
+    async def _fallback_events(
+        self,
+        run: AnswerRun,
+        next_event: Callable[[str, dict[str, Any]], SSEEvent],
+    ) -> AsyncIterator[SSEEvent]:
+        await self._persist_fallback(run.id)
+        yield next_event("delta", {"content": FALLBACK_TEXT})
+        yield next_event("sources", {"items": []})
+        yield next_event(
+            "suggestions",
+            {"items": [], "status": "skipped"},
+        )
+        yield next_event(
+            "usage",
+            {"tokens": 0, "quota_remaining": None},
+        )
+        yield next_event(
+            "done",
+            {"status": "fallback", "reason": "no_evidence"},
+        )
+
+    # ---- persistence helpers ----
+
+    async def _load_run(self, user_id: str, run_id: str) -> AnswerRun | None:
+        async with self._factory() as session:
+            run = await AnswerRepository(session).get_run(run_id)
+        if run is None or run.user_id != user_id:
+            return None
+        return run
+
+    async def _persist_retrieval(
+        self,
+        session: AsyncSession,
+        repo: AnswerRepository,
+        run: AnswerRun,
+        outcome: RetrievalOutcome,
+    ) -> None:
+        rows: list[dict[str, Any]] = []
+        result = outcome.result
+        for candidate in result.candidates:
+            rows.append(
+                {
+                    "answer_run_id": run.id,
+                    "chunk_id": candidate.chunk_id,
+                    "dense_rank": candidate.dense_rank,
+                    "dense_score": candidate.dense_score,
+                    "bm25_rank": candidate.bm25_rank,
+                    "bm25_score": candidate.bm25_score,
+                    "rrf_score": candidate.rrf_score,
+                    "final_rank": candidate.fused_rank,
+                    "decision": "SELECTED",
+                    "drop_reason": None,
+                }
+            )
+        for candidate, reason in outcome.selection.dropped:
+            rows.append(
+                {
+                    "answer_run_id": run.id,
+                    "chunk_id": candidate.chunk_id,
+                    "dense_rank": candidate.dense_rank,
+                    "dense_score": candidate.dense_score,
+                    "bm25_rank": candidate.bm25_rank,
+                    "bm25_score": candidate.bm25_score,
+                    "rrf_score": candidate.rrf_score,
+                    "final_rank": candidate.fused_rank,
+                    "decision": "DROPPED",
+                    "drop_reason": reason,
+                }
+            )
+        await repo.insert_retrieval_rows(rows)
+
+    async def _checkpoint_content(self, run_id: str, content: str) -> None:
+        """轻量内容检查点：每个已发送句段后追加持久化正文（短事务）。"""
+        async with self._factory() as session:
+            run = await AnswerRepository(session).get_run(run_id)
+            if run is None or run.assistant_message_id is None:
+                return
+            message = await session.get(Message, run.assistant_message_id)
+            if message is not None:
+                message.content = content
+                await session.commit()
+
+    async def _complete_run(
+        self,
+        run_id: str,
+        content: str,
+        used_source_ids: frozenset[int],
+        outcome: RetrievalOutcome,
+        generation: Any,
+    ) -> "CompletedRun":
+        async with self._factory() as session:
+            repo = AnswerRepository(session)
+            run = await repo.get_run(run_id)
+            if run is None or run.status != "GENERATING":
+                raise RequestInProgressError(run_id)
+            now = utc_now()
+            if run.assistant_message_id is not None:
+                message = await session.get(Message, run.assistant_message_id)
+                if message is not None:
+                    message.content = content
+                    message.status = "COMPLETED"
+                    message.finish_reason = "NORMAL"
+            # 引用：只建正文实际使用的 Source ID
+            used_chunks: list[str] = []
+            citation_items: list[CitationOut] = []
+            evidence_by_source = {
+                item.source_no: item for item in outcome.selection.selected
+            }
+            for source_no in sorted(used_source_ids):
+                evidence = evidence_by_source.get(source_no)
+                if evidence is None:
+                    continue
+                chunk = evidence.candidate
+                used_chunks.append(chunk.chunk_id)
+                citation_items.append(
+                    CitationOut(
+                        source_no=source_no,
+                        citation_key=f"S{source_no}",
+                        document_id=chunk.document_id,
+                        document_name=chunk.document_name,
+                        snippet=collapse_whitespace(chunk.content)[:_SNIPPET_MAX_CHARS],
+                        heading=chunk.heading,
+                        page_start=None,
+                        page_end=None,
+                    )
+                )
+            if run.assistant_message_id is not None:
+                await repo.insert_citations(
+                    [
+                        {
+                            "assistant_message_id": run.assistant_message_id,
+                            "document_id": item.document_id,
+                            "chunk_id": chunk_id,
+                            "source_no": item.source_no,
+                            "citation_key": item.citation_key,
+                            "document_name_snapshot": item.document_name,
+                            "snippet_snapshot": item.snippet,
+                            "heading_snapshot": item.heading,
+                            "page_start": item.page_start,
+                            "page_end": item.page_end,
+                        }
+                        for item, chunk_id in zip(citation_items, used_chunks, strict=True)
+                    ]
+                )
+            await repo.mark_used(run_id, used_chunks)
+            tokens = None
+            if generation is not None and generation.result is not None:
+                tokens = (generation.result.input_tokens or 0) + (
+                    generation.result.output_tokens or 0
+                )
+                await repo.complete_run(
+                    run,
+                    status="COMPLETED",
+                    now=now,
+                    first_token_at=None,
+                    input_tokens=generation.result.input_tokens,
+                    output_tokens=generation.result.output_tokens,
+                    first_token_latency_ms=generation.result.first_token_latency_ms,
+                    total_latency_ms=generation.result.total_latency_ms,
+                )
+            else:
+                await repo.complete_run(
+                    run, status="COMPLETED", now=now, first_token_at=None,
+                    input_tokens=None, output_tokens=None,
+                    first_token_latency_ms=None, total_latency_ms=None,
+                )
+            await session.commit()
+            return CompletedRun(citations=tuple(citation_items), tokens=tokens)
+
+    async def _persist_fallback(self, run_id: str) -> None:
+        async with self._factory() as session:
+            repo = AnswerRepository(session)
+            run = await repo.get_run(run_id)
+            if run is None or run.status != "RETRIEVING":
+                return
+            now = utc_now()
+            if run.assistant_message_id is not None:
+                message = await session.get(Message, run.assistant_message_id)
+                if message is not None:
+                    message.content = FALLBACK_TEXT
+                    message.status = "COMPLETED"
+                    message.finish_reason = "FALLBACK"
+            await repo.complete_run(
+                run,
+                status="FALLBACK",
+                now=now,
+                first_token_at=None,
+                input_tokens=None,
+                output_tokens=None,
+                first_token_latency_ms=None,
+                total_latency_ms=None,
+            )
+            await session.commit()
+
+    async def _terminate_failed(
+        self, run_id: str, partial: str, code: str, message: str
+    ) -> None:
+        async def _persist() -> None:
+            async with self._factory() as session:
+                repo = AnswerRepository(session)
+                run = await repo.get_run(run_id)
+                if run is None or run.status not in (
+                    "ACCEPTED",
+                    "RETRIEVING",
+                    "GENERATING",
+                ):
+                    return
+                now = utc_now()
+                message: Message | None = None
+                if run.assistant_message_id is not None:
+                    message = await session.get(Message, run.assistant_message_id)
+                    if message is not None:
+                        message.content = partial
+                        message.status = "FAILED"
+                        message.finish_reason = "ERROR"
+                await repo.complete_run(
+                    run,
+                    status="FAILED",
+                    now=now,
+                    first_token_at=None,
+                    input_tokens=None,
+                    output_tokens=None,
+                    first_token_latency_ms=None,
+                    total_latency_ms=None,
+                    error_code=code,
+                    error_message=(message.content or "")[:1000] if message is not None else None,
+                )
+                await session.commit()
+
+        await self._shielded(_persist())
+
+    async def _terminate_cancelled(self, run_id: str, partial: str) -> None:
+        async def _persist() -> None:
+            async with self._factory() as session:
+                repo = AnswerRepository(session)
+                run = await repo.get_run(run_id)
+                if run is None or run.status != "GENERATING":
+                    return
+                now = utc_now()
+                if run.assistant_message_id is not None:
+                    message = await session.get(Message, run.assistant_message_id)
+                    if message is not None:
+                        message.content = partial
+                        message.status = "CANCELLED"
+                        message.finish_reason = "CLIENT_DISCONNECTED"
+                await repo.complete_run(
+                    run,
+                    status="CANCELLED",
+                    now=now,
+                    first_token_at=None,
+                    input_tokens=None,
+                    output_tokens=None,
+                    first_token_latency_ms=None,
+                    total_latency_ms=None,
+                )
+                await session.commit()
+
+        await self._shielded(_persist())
+
+    async def _shielded(self, coro: Any) -> None:
+        """Bounded terminal persistence that survives request cancellation."""
+        try:
+            await asyncio.shield(coro)
+        except asyncio.CancelledError:
+            # 外层取消已尽力完成终态；不再重试
+            logger.warning("termination persist interrupted: exception_type=CancelledError")
+        except Exception as exc:
+            logger.warning(
+                "termination persist failed: exception_type=%s", type(exc).__name__
+            )
+
+    @staticmethod
+    def _error_event(
+        request_id: str,
+        run_id: str,
+        phase: str,
+        partial_saved: bool,
+        code: str,
+        message: str,
+        retryable: bool,
+    ) -> dict[str, Any]:
+        return {
+            "request_id": request_id,
+            "run_id": run_id,
+            "phase": phase,
+            "partial_answer_saved": partial_saved,
+            "error": {"code": code, "message": message, "retryable": retryable},
+        }
+
+
+@dataclass(frozen=True)
+class CompletedRun:
+    citations: tuple[CitationOut, ...]
+    tokens: int | None
+
+
+def _citation_out(citation: Any) -> CitationOut:
+    return CitationOut(
+        source_no=citation.source_no,
+        citation_key=citation.citation_key,
+        document_id=citation.document_id,
+        document_name=citation.document_name_snapshot,
+        snippet=citation.snippet_snapshot,
+        heading=citation.heading_snapshot,
+        page_start=citation.page_start,
+        page_end=citation.page_end,
+    )

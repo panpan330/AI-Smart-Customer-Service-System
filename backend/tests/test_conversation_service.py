@@ -186,6 +186,7 @@ class TestAppendMessage:
             role="ASSISTANT",
             content="",
             status="FAILED",
+            finish_reason="ERROR",
         )
         assert [m1.sequence_no, m2.sequence_no, m3.sequence_no] == [1, 2, 3]
         assert m1.role == "USER"

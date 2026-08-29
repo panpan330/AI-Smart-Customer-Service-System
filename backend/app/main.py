@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routers.answers import router as answers_router
 from app.api.routers.auth import router as auth_router
 from app.api.routers.documents import router as documents_router
 from app.api.routers.feedback import router as feedback_router
@@ -25,6 +26,7 @@ _ALLOWED_HEADERS = (
     "Content-Type",
     "X-Request-ID",
     "X-Idempotency-Key",
+    "Idempotency-Key",
 )
 
 
@@ -58,6 +60,7 @@ def create_app() -> FastAPI:
     application.include_router(health_router)
     application.include_router(auth_router)
     application.include_router(sessions_router)
+    application.include_router(answers_router)
     application.include_router(feedback_router)
     application.include_router(knowledge_bases_router)
     application.include_router(documents_router)

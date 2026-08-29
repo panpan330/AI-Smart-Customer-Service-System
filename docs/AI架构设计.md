@@ -1,8 +1,8 @@
 # AI 架构设计
 
-> 设计阶段：D0（v0.6.0 已实现混合检索底座：TXT/MD 解析、结构感知切块、DashScope Dense Embedding、Qdrant 原生 BM25 稀疏索引、受控混合重建与 Dense/BM25 并行召回 + RRF 融合；门控/生成/SSE 仍为设计，未实现）
+> 设计阶段：D0（v0.7.0 已实现单轮核心 RAG：v0.6 混合检索底座 + 独立 Evidence Gate（Dense≥0.35 或词法覆盖≥0.40，强锚点必须保留）+ `rag-system-v1` 冻结 Prompt + Qwen Max 非思考模式真实流式生成 + 增量 Citation 校验 + POST SSE + 结构化引用持久化；多轮上下文、查询改写、配额、自动路由、追问建议与完整 Evidence Guard 仍为设计，未实现）
 > 架构类型：手工实现 RAG，不使用 LangChain/LlamaIndex 黑盒 Chain  
-> 运行模型：通义千问 API（未调用）；Dense Embedding：阿里云百炼 DashScope `qwen3.7-text-embedding`（1024 维，原生 HTTP API，document/query 双角色）；稀疏检索：Qdrant 原生 `qdrant/bm25`（multilingual，IDF）；检索存储：Qdrant。
+> 运行模型：通义千问 Qwen Max（v0.7 已调用，`enable_thinking=false` 非思考模式，OpenAI-compatible `/v1` 端点，原生 HTTP）；Dense Embedding：阿里云百炼 DashScope `qwen3.7-text-embedding`（1024 维，原生 HTTP API，document/query 双角色）；稀疏检索：Qdrant 原生 `qdrant/bm25`（multilingual，IDF）；检索存储：Qdrant。
 
 ## 1. 设计目标
 

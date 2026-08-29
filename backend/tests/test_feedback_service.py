@@ -93,9 +93,15 @@ class TestUpsert:
             await fb.upsert_feedback(user.id, user_msg.id, "like", None)
 
     @pytest.mark.parametrize(
-        "status", ["PENDING", "STREAMING", "FAILED", "CANCELLED"]
+        ("status", "finish_reason"),
+        [
+            ("PENDING", None),
+            ("STREAMING", None),
+            ("FAILED", "ERROR"),
+            ("CANCELLED", "CLIENT_DISCONNECTED"),
+        ],
     )
-    async def test_non_completed_assistant_409(self, status):
+    async def test_non_completed_assistant_409(self, status, finish_reason):
         session = FakeSession()
         user = make_user()
         session.users[user.id] = user
@@ -107,6 +113,7 @@ class TestUpsert:
             role="ASSISTANT",
             content="",
             status=status,
+            finish_reason=finish_reason,
         )
         with pytest.raises(MessageNotFeedbackableError):
             await fb.upsert_feedback(user.id, ai.id, "like", None)

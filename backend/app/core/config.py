@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "AI Customer Service"
-    app_version: str = "0.6.0"
+    app_version: str = "0.7.0"
     app_env: str = "development"
     log_level: str = "INFO"
     backend_host: str = "127.0.0.1"
@@ -65,11 +65,27 @@ class Settings(BaseSettings):
     fused_top_k: int = Field(default=12, gt=0, le=100)
     rrf_k: int = Field(default=60, gt=0)
 
-    # Qwen generation API (frozen later; not called in v0.5)
-    qwen_api_key: str = ""
+    # Qwen generation API (frozen for v0.7: qwen3.7-max via Beijing region)
+    qwen_api_key: SecretStr = SecretStr("")
     qwen_base_url: str = ""
-    qwen_primary_model: str = ""
-    qwen_aux_model: str = ""
+    qwen_primary_model: str = "qwen3.7-max"
+    qwen_aux_model: str = "qwen3.7-flash-2026-07-15"
+    qwen_connect_timeout_seconds: float = Field(default=5.0, gt=0)
+    qwen_read_timeout_seconds: float = Field(default=90.0, gt=0)
+    qwen_max_output_tokens: int = Field(default=800, gt=0)
+    qwen_temperature: float = Field(default=0.1, ge=0, le=1)
+
+    # RAG evidence gate (frozen for v0.7)
+    rag_dense_min_score: float = Field(default=0.35, ge=0, le=1)
+    rag_lexical_anchor_coverage: float = Field(default=0.40, ge=0, le=1)
+    final_evidence_top_k: int = Field(default=6, ge=1, le=12)
+    final_evidence_per_document: int = Field(default=3, ge=1, le=12)
+    sse_heartbeat_seconds: float = Field(default=15.0, gt=0)
+    rag_sentence_buffer_max_chars: int = Field(default=600, ge=100, le=2000)
+    answer_run_stale_seconds: int = Field(default=180, gt=0)
+
+    # Question limits (v0.7 effective)
+    max_question_length: int = Field(default=500, ge=1, le=5000)
 
     # DashScope Dense Embedding API (frozen for v0.5)
     embedding_api_key: SecretStr = SecretStr("")
@@ -234,6 +250,47 @@ class Settings(BaseSettings):
             raise ValueError("EMBEDDING_BASE_URL must start with http:// or https://")
         return value.rstrip("/")
 
+    @field_validator("qwen_base_url")
+    @classmethod
+    def _validate_qwen_base_url(cls, value: str) -> str:
+        if value and not value.startswith(("http://", "https://")):
+            raise ValueError("QWEN_BASE_URL must start with http:// or https://")
+        return value.rstrip("/")
+
+    @field_validator("final_evidence_per_document")
+    @classmethod
+    def _per_document_not_above_total(
+        cls, value: int, info: ValidationInfo
+    ) -> int:
+        total = info.data.get("final_evidence_top_k")
+        if total is not None and value > total:
+            raise ValueError(
+                "FINAL_EVIDENCE_PER_DOCUMENT must be <= FINAL_EVIDENCE_TOP_K"
+            )
+        return value
+
+    @field_validator("final_evidence_top_k")
+    @classmethod
+    def _evidence_top_k_not_above_fused(
+        cls, value: int, info: ValidationInfo
+    ) -> int:
+        fused = info.data.get("fused_top_k")
+        if fused is not None and value > fused:
+            raise ValueError("FINAL_EVIDENCE_TOP_K must be <= FUSED_TOP_K")
+        return value
+
+    @field_validator("answer_run_stale_seconds")
+    @classmethod
+    def _stale_above_read_timeout(
+        cls, value: int, info: ValidationInfo
+    ) -> int:
+        timeout = info.data.get("qwen_read_timeout_seconds")
+        if timeout is not None and value <= timeout:
+            raise ValueError(
+                "ANSWER_RUN_STALE_SECONDS must be > QWEN_READ_TIMEOUT_SECONDS"
+            )
+        return value
+
     @field_validator("cors_origins")
     @classmethod
     def _validate_cors_origins(cls, value: str) -> str:
@@ -256,6 +313,12 @@ class Settings(BaseSettings):
         """
         base = self.embedding_base_url.rstrip("/")
         return f"{base}/services/embeddings/text-embedding/text-embedding"
+
+    @property
+    def qwen_chat_completions_url(self) -> str:
+        """OpenAI-compatible chat completions endpoint from the `/v1` base URL."""
+        base = self.qwen_base_url.rstrip("/")
+        return f"{base}/chat/completions"
 
     @property
     def cors_origin_list(self) -> list[str]:

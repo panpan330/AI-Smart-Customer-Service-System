@@ -309,3 +309,64 @@ def register_exception_handlers(app: FastAPI) -> None:
                 True,
             ),
         )
+
+
+class IdempotencyKeyReusedError(AppError):
+    """Same idempotency key with a different request hash."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "IDEMPOTENCY_KEY_REUSED",
+            "幂等键已被其他请求使用",
+            status_code=409,
+            retryable=False,
+        )
+
+
+class RequestInProgressError(AppError):
+    """The same idempotency key already has an active run."""
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(
+            "REQUEST_IN_PROGRESS",
+            "该请求正在处理中",
+            status_code=409,
+            retryable=False,
+            details={"run_id": run_id},
+        )
+
+
+class IdempotentRequestTerminalError(AppError):
+    """The same idempotency key reached a terminal FAILED/CANCELLED state."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "IDEMPOTENT_REQUEST_TERMINAL",
+            "该请求已终止，请使用新的幂等键重试",
+            status_code=409,
+            retryable=False,
+        )
+
+
+class SessionBusyError(AppError):
+    """Another active run already occupies the session."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "SESSION_BUSY",
+            "该会话正在生成回答",
+            status_code=409,
+            retryable=False,
+        )
+
+
+class KnowledgeBaseSelectionRequiredError(AppError):
+    """More than one answerable knowledge base exists; selection is required."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "KNOWLEDGE_BASE_SELECTION_REQUIRED",
+            "存在多个可查询知识库，请指定知识库后重试",
+            status_code=409,
+            retryable=False,
+        )

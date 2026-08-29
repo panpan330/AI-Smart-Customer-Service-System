@@ -99,6 +99,17 @@ export interface Feedback {
   updated_at: string
 }
 
+export interface Citation {
+  source_no: number
+  citation_key: string
+  document_id: string | null
+  document_name: string
+  snippet: string
+  heading: string | null
+  page_start: number | null
+  page_end: number | null
+}
+
 export interface ChatMessage {
   id: string
   sequence_no: number
@@ -107,7 +118,7 @@ export interface ChatMessage {
   status: string
   intent: string | null
   finish_reason: string | null
-  citations: string[]
+  citations: Citation[]
   suggestions: string[]
   feedback: Feedback | null
   created_at: string

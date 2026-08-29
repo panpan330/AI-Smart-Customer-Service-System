@@ -341,6 +341,7 @@ class TestFeedbackApi:
             _append(
                 provider, user_id, s["id"],
                 role="ASSISTANT", content="", status="FAILED",
+                finish_reason="ERROR",
             )
             msgs = list(provider.session.messages.values())
             ai = next(m for m in msgs if m.status == "COMPLETED" and m.role == "ASSISTANT")

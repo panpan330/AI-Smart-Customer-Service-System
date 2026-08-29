@@ -29,8 +29,56 @@ def test_defaults_match_contract(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     settings = Settings(_env_file=None)
     assert settings.app_name == "AI Customer Service"
-    assert settings.app_version == "0.1.0"
+    assert settings.app_version == "0.2.0"
     assert settings.healthcheck_timeout_seconds == 3.0
+
+
+def test_argon2_defaults(monkeypatch):
+    for key in (
+        "ARGON2_TIME_COST",
+        "ARGON2_MEMORY_COST_KIB",
+        "ARGON2_PARALLELISM",
+        "ARGON2_HASH_LENGTH",
+        "ARGON2_SALT_LENGTH",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.argon2_time_cost == 3
+    assert settings.argon2_memory_cost_kib == 65536
+    assert settings.argon2_parallelism == 4
+    assert settings.argon2_hash_length == 32
+    assert settings.argon2_salt_length == 16
+
+
+def test_argon2_params_must_be_positive():
+    with pytest.raises(ValidationError):
+        Settings(argon2_time_cost=0)
+    with pytest.raises(ValidationError):
+        Settings(argon2_memory_cost_kib=-1)
+
+
+def test_jwt_defaults(monkeypatch):
+    for key in (
+        "JWT_ALGORITHM",
+        "JWT_ACCESS_TOKEN_EXPIRE_SECONDS",
+        "JWT_ISSUER",
+        "JWT_AUDIENCE",
+        "JWT_CLOCK_SKEW_SECONDS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.jwt_algorithm == "HS256"
+    assert settings.jwt_access_token_expire_seconds == 86400
+    assert settings.jwt_issuer == "ai-customer-service"
+    assert settings.jwt_audience == "ai-customer-service-web"
+    assert settings.jwt_clock_skew_seconds == 30
+    assert settings.jwt_secret_key.get_secret_value() == ""
+
+
+def test_jwt_secret_is_hidden_in_repr():
+    settings = Settings(jwt_secret_key="x" * 40)
+    assert "x" * 40 not in str(settings)
+    assert settings.jwt_secret_key.get_secret_value() == "x" * 40
 
 
 def test_cors_origins_parsed_with_whitespace_and_empty_items():
@@ -84,4 +132,4 @@ def test_unknown_env_vars_are_ignored(monkeypatch):
     monkeypatch.setenv("MAX_QUESTION_LENGTH", "500")
     monkeypatch.setenv("RRF_K", "60")
     settings = Settings(_env_file=None)
-    assert settings.app_version == "0.1.0"
+    assert settings.app_version == "0.2.0"

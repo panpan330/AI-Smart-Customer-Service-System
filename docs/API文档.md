@@ -97,6 +97,12 @@ X-Request-ID: 5ca1ed67-b6f9-45db-84e3-1f32b4125170
 - 生产响应永不包含堆栈、SQL、内部文件路径、API Key 或上游完整响应。
 - FastAPI 默认校验异常也转换成该结构，避免出现两种 422 格式。
 
+v0.2.0 已落地的补充细节：
+
+- FastAPI/Pydantic 校验错误统一转换为 `422 VALIDATION_ERROR`，`details.fields` 每项只含字段路径、稳定原因码和安全限制值；不包含输入原值、密码或请求体。
+- 认证接口在 JWT 未配置（`JWT_SECRET_KEY` 缺失或为占位值）时返回 `503 AUTH_NOT_CONFIGURED`，应用本身与 `/health/live` 仍可启动。
+- 所有响应带 `X-Request-ID`（合法客户端 UUID 沿用，否则服务端生成）；Token 响应带 `Cache-Control: no-store` 与 `Pragma: no-cache`。
+
 ## 2. 权限与接口总览
 
 | 模块 | 方法 | 路径 | 权限 | 说明 |

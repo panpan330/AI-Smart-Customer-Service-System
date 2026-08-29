@@ -1,0 +1,85 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { TokenResponse } from '../types'
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as unknown as Response
+}
+
+const USER = {
+  id: '11111111-1111-1111-1111-111111111111',
+  email: 'alice@example.com',
+  phone: null,
+  role: 'user',
+  status: 'active',
+  created_at: '2026-08-28T02:30:15.123Z',
+}
+
+function tokenResponse(): TokenResponse {
+  return { access_token: 'jwt-token-abc', token_type: 'bearer', expires_in: 86400, user: USER }
+}
+
+async function freshRouter() {
+  vi.resetModules()
+  const mod = await import('../router')
+  const authMod = await import('../stores/auth')
+  return { router: mod.router, safeRedirect: mod.safeRedirect, auth: authMod.useAuth() }
+}
+
+describe('safeRedirect', () => {
+  it('allows internal paths', async () => {
+    const { safeRedirect } = await freshRouter()
+    expect(safeRedirect('/status')).toBe('/status')
+    expect(safeRedirect('/')).toBe('/')
+  })
+
+  it('rejects external and protocol-relative redirects', async () => {
+    const { safeRedirect } = await freshRouter()
+    expect(safeRedirect('https://evil.example')).toBe('/')
+    expect(safeRedirect('//evil.example')).toBe('/')
+    expect(safeRedirect('/\\evil')).toBe('/')
+    expect(safeRedirect(null)).toBe('/')
+    expect(safeRedirect(undefined)).toBe('/')
+  })
+})
+
+describe('router guards', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    sessionStorage.clear()
+  })
+
+  it('redirects unauthenticated user from / to /login with redirect query', async () => {
+    const { router } = await freshRouter()
+    await router.push('/')
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(router.currentRoute.value.query.redirect).toBe('/')
+  })
+
+  it('blocks guest pages when already authenticated', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ data: tokenResponse(), request_id: 'x' })),
+    )
+    const { router, auth } = await freshRouter()
+    await auth.login('alice@example.com', 'ExamplePass123!')
+    await router.push('/login')
+    expect(router.currentRoute.value.name).toBe('home')
+  })
+
+  it('allows public /status without auth', async () => {
+    const { router } = await freshRouter()
+    await router.push('/status')
+    expect(router.currentRoute.value.name).toBe('status')
+  })
+
+  it('unknown paths redirect to / (then guard to /login when unauthenticated)', async () => {
+    const { router } = await freshRouter()
+    await router.push('/no-such-page')
+    expect(router.currentRoute.value.name).toBe('login')
+  })
+})

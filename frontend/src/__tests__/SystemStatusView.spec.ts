@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import App from '../App.vue'
+import SystemStatusView from '../views/SystemStatusView.vue'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -11,7 +11,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as unknown as Response
 }
 
-const LIVE_OK = { status: 'ok', service: 'backend', version: '0.1.0' }
+const LIVE_OK = { status: 'ok', service: 'backend', version: '0.2.0' }
 const READY_OK = {
   status: 'ready',
   dependencies: {
@@ -39,20 +39,20 @@ function stubFetch(overrides?: {
   return fetchMock
 }
 
-describe('App health page', () => {
+describe('SystemStatusView health page', () => {
   beforeEach(() => {
     vi.unstubAllGlobals()
   })
 
   it('renders all statuses when backend is healthy', async () => {
     const fetchMock = stubFetch()
-    const wrapper = mount(App)
+    const wrapper = mount(SystemStatusView)
     await flushPromises()
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
     const text = wrapper.text()
     expect(text).toContain('AI 智能客服')
-    expect(text).toContain('0.1.0')
+    expect(text).toContain('0.2.0')
     expect(text).toContain('Backend')
     expect(text).toContain('MySQL')
     expect(text).toContain('Qdrant')
@@ -78,7 +78,7 @@ describe('App health page', () => {
         503,
       ),
     })
-    const wrapper = mount(App)
+    const wrapper = mount(SystemStatusView)
     await flushPromises()
 
     const text = wrapper.text()
@@ -96,7 +96,7 @@ describe('App health page', () => {
         throw new TypeError('Failed to fetch')
       }),
     )
-    const wrapper = mount(App)
+    const wrapper = mount(SystemStatusView)
     await flushPromises()
 
     expect(wrapper.find('.error-banner').exists()).toBe(true)
@@ -105,7 +105,7 @@ describe('App health page', () => {
 
   it('refetches both endpoints when the manual recheck button is clicked', async () => {
     const fetchMock = stubFetch()
-    const wrapper = mount(App)
+    const wrapper = mount(SystemStatusView)
     await flushPromises()
 
     await wrapper.find('button.recheck').trigger('click')
@@ -131,7 +131,7 @@ describe('App health page', () => {
         })
       }),
     )
-    const wrapper = mount(App)
+    const wrapper = mount(SystemStatusView)
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(signals.length).toBeGreaterThan(0)
 
@@ -164,7 +164,7 @@ describe('App health page', () => {
           : jsonResponse(LIVE_OK)
       }),
     )
-    const wrapper = mount(App)
+    const wrapper = mount(SystemStatusView)
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     await wrapper.find('button.recheck').trigger('click')

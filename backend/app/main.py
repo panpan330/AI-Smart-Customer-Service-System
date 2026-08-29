@@ -7,8 +7,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routers.auth import router as auth_router
 from app.api.routers.health import router as health_router
 from app.core.config import get_settings
+from app.core.errors import register_exception_handlers
+from app.core.request_id import RequestIDMiddleware
 from app.db.session import dispose_engine
 from app.integrations.qdrant import close_qdrant_client
 
@@ -46,7 +49,10 @@ def create_app() -> FastAPI:
         allow_methods=list(_REST_METHODS),
         allow_headers=list(_ALLOWED_HEADERS),
     )
+    application.add_middleware(RequestIDMiddleware)
+    register_exception_handlers(application)
     application.include_router(health_router)
+    application.include_router(auth_router)
     return application
 
 

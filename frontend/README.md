@@ -1,6 +1,6 @@
-# AI Customer Service — Frontend (v0.1.0)
+# AI Customer Service — Frontend (v0.2.0)
 
-v0.1.0 前端：Vue 3 + TypeScript + Vite 的系统状态页，展示 Backend、MySQL、Qdrant、Qwen Config、Embedding Config 的状态，支持手动重新检查。
+v0.2.0 前端：Vue 3 + TypeScript + Vite，在 v0.1 系统状态页基础上新增登录、注册、受保护首页与路由保护。
 
 ## 环境要求
 
@@ -32,9 +32,20 @@ npm run build       # vue-tsc --noEmit && vite build
 
 生产构建产物输出到 `frontend/dist/`。
 
-## 页面行为
+## 路由
 
-- 页面加载时并行调用 `/health/live` 与 `/health/ready`。
-- `/health/ready` 返回 `503` 且响应体合法时，仍解析并展示各项依赖状态，不会误判为网络断开。
-- 请求支持取消：组件卸载或发起新检查时会中止未完成的请求，避免过期状态覆盖。
+| 路径 | 权限 | 页面 |
+| --- | --- | --- |
+| `/login` | 公开（已登录跳 `/`） | 登录 |
+| `/register` | 公开（已登录跳 `/`） | 注册（邮箱/手机号二选一） |
+| `/status` | 公开 | 系统状态页（v0.1 功能） |
+| `/` | 需要登录 | 用户首页（欢迎信息、安全字段、退出、状态页入口） |
+
+## 安全说明
+
+- Access Token 仅保存在 `sessionStorage`（不使用 `localStorage`/Cookie/URL）。该方案仍受 XSS 风险影响，生产环境应评估更安全的 Token 存储或 Cookie 方案。
+- 页面刷新时先调用 `/auth/me` 恢复用户，失败则清除 Token。
+- API 客户端自动附加 `Authorization: Bearer` 与 `X-Request-ID`；认证接口以外的 `401` 会清除登录态并跳转登录。
+- 登录后的 `redirect` 仅允许站内路径，拒绝外部 URL。
+- 退出登录只清理客户端 Token/用户状态并跳转 `/login`（本版无后端登出接口）。
 - 浏览器代码不包含任何 MySQL、Qdrant 或模型凭据；只有 `VITE_` 前缀变量会暴露给浏览器。

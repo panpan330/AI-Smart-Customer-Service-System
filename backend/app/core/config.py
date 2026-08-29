@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "AI Customer Service"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
     app_env: str = "development"
     log_level: str = "INFO"
     backend_host: str = "127.0.0.1"
@@ -55,6 +55,21 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     embedding_model: str = ""
     embedding_dimensions: int | None = Field(default=None, gt=0)
+
+    # Argon2id password hashing
+    argon2_time_cost: int = Field(default=3, gt=0)
+    argon2_memory_cost_kib: int = Field(default=65536, gt=0)
+    argon2_parallelism: int = Field(default=4, gt=0)
+    argon2_hash_length: int = Field(default=32, gt=0)
+    argon2_salt_length: int = Field(default=16, gt=0)
+
+    # JWT access tokens
+    jwt_secret_key: SecretStr = SecretStr("")
+    jwt_algorithm: str = "HS256"
+    jwt_access_token_expire_seconds: int = Field(default=86400, gt=0)
+    jwt_issuer: str = "ai-customer-service"
+    jwt_audience: str = "ai-customer-service-web"
+    jwt_clock_skew_seconds: int = Field(default=30, ge=0)
 
     @field_validator("cors_origins")
     @classmethod

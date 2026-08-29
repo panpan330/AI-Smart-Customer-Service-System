@@ -1,0 +1,53 @@
+"""FastAPI application factory and module-level entrypoint."""
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.routers.health import router as health_router
+from app.core.config import get_settings
+from app.db.session import dispose_engine
+from app.integrations.qdrant import close_qdrant_client
+
+_REST_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+_ALLOWED_HEADERS = (
+    "Authorization",
+    "Content-Type",
+    "X-Request-ID",
+    "X-Idempotency-Key",
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # 启动阶段不连接任何外部服务；关闭阶段幂等释放资源
+    yield
+    await dispose_engine()
+    await close_qdrant_client()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    logging.basicConfig(
+        level=getattr(logging, settings.log_level.upper(), logging.INFO)
+    )
+    application = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        lifespan=lifespan,
+    )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=False,
+        allow_methods=list(_REST_METHODS),
+        allow_headers=list(_ALLOWED_HEADERS),
+    )
+    application.include_router(health_router)
+    return application
+
+
+app = create_app()

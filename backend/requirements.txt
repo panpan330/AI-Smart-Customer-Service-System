@@ -1,0 +1,8 @@
+fastapi==0.141.1
+uvicorn==0.52.4
+pydantic-settings==2.15.0
+sqlalchemy[asyncio]==2.0.52
+asyncmy==0.2.14
+# asyncmy 连接 MySQL 8 默认认证插件 caching_sha2_password 所必需的运行时依赖
+cryptography==50.0.1
+qdrant-client==1.19.0

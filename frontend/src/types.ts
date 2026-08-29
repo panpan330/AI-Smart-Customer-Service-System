@@ -48,3 +48,78 @@ export interface SuccessEnvelope<T> {
   data: T
   request_id: string
 }
+
+// ---- v0.3 conversation types ----
+
+export interface SessionSummary {
+  id: string
+  title: string
+  status: string
+  message_count: number
+  last_message_preview: string | null
+  last_message_at: string | null
+  created_at: string
+}
+
+export interface SessionDetail {
+  id: string
+  title: string
+  status: string
+  message_count: number
+  last_message_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface PaginationMeta {
+  page: number
+  page_size: number
+  total: number
+  total_pages: number
+}
+
+export interface SessionListData {
+  items: SessionSummary[]
+}
+
+export interface SessionListEnvelope {
+  data: SessionListData
+  meta: PaginationMeta
+  request_id: string
+}
+
+export type FeedbackRating = 'like' | 'dislike'
+
+export interface Feedback {
+  id: string
+  message_id: string
+  rating: FeedbackRating
+  comment: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ChatMessage {
+  id: string
+  sequence_no: number
+  role: 'user' | 'assistant'
+  content: string
+  status: string
+  intent: string | null
+  finish_reason: string | null
+  citations: string[]
+  suggestions: string[]
+  feedback: Feedback | null
+  created_at: string
+}
+
+export interface MessagePage {
+  items: ChatMessage[]
+  has_more: boolean
+  next_after_sequence_no: number
+}
+
+export interface FeedbackPayload {
+  rating: FeedbackRating
+  comment: string | null
+}

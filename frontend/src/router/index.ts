@@ -27,8 +27,14 @@ export const router = createRouter({
     },
     {
       path: '/',
-      name: 'home',
-      component: () => import('../views/HomeView.vue'),
+      name: 'workspace',
+      component: () => import('../views/WorkspaceView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/sessions/:session_id',
+      name: 'session-detail',
+      component: () => import('../views/WorkspaceView.vue'),
       meta: { requiresAuth: true },
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },
@@ -43,7 +49,7 @@ router.beforeEach(async (to) => {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
   if (to.meta.guestOnly && auth.isAuthenticated.value) {
-    return { name: 'home' }
+    return { name: 'workspace' }
   }
   return true
 })

@@ -1,16 +1,16 @@
-# AI Customer Service — Backend (v0.2.0)
+# AI Customer Service — Backend (v0.3.0)
 
-v0.2.0 后端：在 v0.1 健康检查骨架（配置加载、FastAPI 存活/就绪健康检查、MySQL 与 Qdrant 只读探测）之上新增用户认证闭环：`users` 表与 Alembic 迁移、邮箱/手机号注册、Argon2id 密码哈希、JWT 登录与当前用户接口、统一请求 ID 与错误结构。
+v0.3.0 后端：在 v0.1 健康检查骨架与 v0.2 用户认证闭环之上新增会话、消息与反馈闭环：`chat_sessions`/`messages`/`message_feedback` 三张业务表与第二个 Alembic 迁移、会话创建/分页列表/详情、按稳定游标读取消息历史、对已完成 AI 消息的反馈新增/更新/取消，以及不暴露为 API 的内部消息持久化服务（供自动测试、真实联调与后续问答版本复用）。
 
 ## 环境要求
 
 - Python 3.12（Windows 原生）
-- MySQL 8（`users` 表与认证功能需要）
+- MySQL 8（业务表与认证功能需要）
 - Qdrant 服务（可选，`/health/ready` 探测需要；本版只读 `get_collections()`）
 
 ## 安装
 
-在项目根目录把 `.env.example` 复制为 `.env` 并填写本地配置（MySQL 凭据、Qdrant、模型占位；`JWT_SECRET_KEY` 填写至少 32 字节随机值，`EMBEDDING_DIMENSIONS` 可留空）：
+在项目根目录把 `.env.example` 复制为 `.env` 并填写本地配置（MySQL 凭据、Qdrant、模型占位；`JWT_SECRET_KEY` 填写至少 32 字节随机值）：
 
 ```powershell
 Copy-Item -Path .env.example -Destination .env
@@ -31,7 +31,7 @@ python -m venv .venv
 .\.venv\Scripts\python -m alembic current
 ```
 
-首个业务迁移为 `0001_create_users`（`86c11c058c26`），创建 `users` 表（含命名唯一索引与 CHECK 约束）；`backend/database/schema.sql` 提供等价的完整 schema。迁移连接信息由 `alembic/env.py` 从项目 Settings 构造，`alembic.ini` 不含任何凭据。
+迁移链：`0001_create_users`（`86c11c058c26`）→ `0002_create_conversation_tables`（`5bacd344b4eb`，head）。`0002` 按 `chat_sessions → messages → message_feedback` 顺序建表，`downgrade()` 反序删除。`backend/database/schema.sql` 提供从空库初始化的完整 schema（四表）。迁移连接信息由 `alembic/env.py` 从项目 Settings 构造，`alembic.ini` 不含任何凭据。
 
 ## 检查与测试
 
@@ -41,7 +41,7 @@ python -m venv .venv
 .\.venv\Scripts\python -m pytest
 ```
 
-测试全部使用替身（fake session/hasher + monkeypatch），不连接真实 MySQL、Qdrant 或付费 API。
+测试全部使用替身（fake session/hasher + monkeypatch），不连接真实 MySQL、Qdrant 或付费 API；并发/锁语义由真实联调验证。
 
 ## 启动
 
@@ -51,20 +51,23 @@ python -m venv .venv
 
 ## 接口
 
-健康检查（v0.1 契约，版本返回 `0.2.0`）：
+健康检查（v0.1 契约，版本返回 `0.3.0`）：`GET /health/live`、`GET /health/ready`。
 
-- `GET http://127.0.0.1:8000/health/live` — 进程存活
-- `GET http://127.0.0.1:8000/health/ready` — MySQL、Qdrant 与 AI 配置就绪检查
+认证（v0.2 契约，基础路径 `/api/v1`）：`POST /auth/register`、`POST /auth/login`、`GET /auth/me`。
 
-认证（基础路径 `/api/v1`，响应均为 D0 envelope，含 `request_id`）：
+会话与反馈（全部需要 `Authorization: Bearer`，响应均为统一 envelope 含 `request_id`）：
 
-- `POST /api/v1/auth/register` — 邮箱或手机号注册，成功 `201` 并签发 JWT；重复标识 `409 ACCOUNT_ALREADY_EXISTS`
-- `POST /api/v1/auth/login` — 邮箱/手机号 + 密码登录，统一 `401 INVALID_CREDENTIALS`；成功更新 `last_login_at`
-- `GET /api/v1/auth/me` — Bearer Token 校验并按数据库当前用户返回；`401 UNAUTHORIZED`
+- `POST /api/v1/sessions` — 创建会话，`title` 可省略/`null`（保存为 `新对话`），非空 trim 后 1–200 字符；成功 `201`
+- `GET /api/v1/sessions?page=1&page_size=20&status=active` — 分页列表，固定按 `last_message_at DESC, id DESC` 排序，含 `message_count` 与 120 字 `last_message_preview`，页码超界返回空 `items` 和真实 `total/total_pages`
+- `GET /api/v1/sessions/{session_id}` — 会话详情（元数据 + count，不内嵌消息）；不存在或非本人统一 `404 SESSION_NOT_FOUND`
+- `GET /api/v1/sessions/{session_id}/messages?after_sequence_no=0&limit=50` — 游标历史，按 `sequence_no ASC`，`limit+1` 判断 `has_more`；USER 消息 `intent=null`，ASSISTANT 消息 `citations=[]`/`suggestions=[]`，仅内嵌当前用户的 `feedback`
+- `PUT /api/v1/messages/{assistant_message_id}/feedback` — `{"rating":"like|dislike","comment":<0–1000 字符或 null>}`；首次 `201`、更新 `200`；仅本人会话中 `ASSISTANT + COMPLETED` 消息可反馈，否则 `404 MESSAGE_NOT_FOUND` / `409 MESSAGE_NOT_FEEDBACKABLE`
+- `DELETE /api/v1/messages/{assistant_message_id}/feedback` — 取消反馈，存在与否均 `204`（无 body，带 `X-Request-ID`）
+
+稳定错误码：`401 UNAUTHORIZED`、`404 SESSION_NOT_FOUND`、`404 MESSAGE_NOT_FOUND`、`409 MESSAGE_NOT_FEEDBACKABLE`、`422 VALIDATION_ERROR`、`503 AUTH_NOT_CONFIGURED`、`503 DEPENDENCY_UNAVAILABLE`。
 
 说明：
 
-- 密码使用 Argon2id；登录使用进程级缓存的虚拟哈希降低账号存在性时序差异。
-- `JWT_SECRET_KEY` 缺失或为占位时，应用与 `/health/live` 仍可启动，认证端点返回 `503 AUTH_NOT_CONFIGURED`。
-- Token 响应带 `Cache-Control: no-store`；所有响应带 `X-Request-ID`；错误响应为统一 envelope，不泄漏密码、Token、数据库 URL 或内部堆栈。
-- 浏览器代码不接触任何数据库、Qdrant 或模型凭据。
+- 本版没有公开消息写接口；`ConversationService.append_message` 是生产代码中的内部持久化方法（锁会话行 → 分配严格递增 `sequence_no` → 更新 `last_message_at`），不暴露为 Route。
+- 所有权只使用服务端认证用户；不存在与不属于当前用户统一使用相同 `404` 语义，不泄露资源归属。
+- 响应和日志不含 SQL、连接串、密码、Token、消息/反馈正文或内部堆栈；浏览器代码不接触任何数据库、Qdrant 或模型凭据。

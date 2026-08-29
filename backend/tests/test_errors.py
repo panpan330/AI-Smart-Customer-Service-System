@@ -7,6 +7,7 @@ import uuid
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.errors import (
     AccountAlreadyExistsError,
@@ -61,6 +62,11 @@ def _build_app() -> FastAPI:
     @app.get("/crash")
     async def crash():
         raise RuntimeError("secret-internal-detail: hunter2")
+
+    @app.get("/db-error")
+    async def db_error():
+        # 未被业务层处理的数据库异常（如连接失败/未知约束冲突）
+        raise SQLAlchemyError("SELECT secret_sql FROM users", {}, Exception("connection refused"))
 
     return app
 
@@ -155,6 +161,25 @@ class TestUnifiedErrors:
         assert "hunter2" not in caplog.text
         assert "Traceback" not in caplog.text
         assert "RuntimeError" in caplog.text
+
+    def test_database_error_503_dependency_unavailable_no_sql_leak(self, caplog):
+        with caplog.at_level(logging.ERROR, logger="app.core.errors"):
+            with _client() as client:
+                res = client.get("/db-error")
+        assert res.status_code == 503
+        body = res.json()
+        assert body["error"]["code"] == "DEPENDENCY_UNAVAILABLE"
+        assert body["error"]["retryable"] is True
+        raw = res.text
+        # 不得泄漏原始 SQL、连接信息或底层异常消息
+        assert "secret_sql" not in raw
+        assert "connection refused" not in raw
+        assert "SELECT" not in raw
+        assert "SQLAlchemyError" not in raw
+        # 日志只记录异常类型（允许类型名），不记录原始消息/堆栈
+        assert "SQLAlchemyError" in caplog.text
+        assert "secret_sql" not in caplog.text
+        assert "connection refused" not in caplog.text
 
 
 class TestErrorTypes:

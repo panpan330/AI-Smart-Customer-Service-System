@@ -103,6 +103,14 @@ v0.2.0 已落地的补充细节：
 - 认证接口在 JWT 未配置（`JWT_SECRET_KEY` 缺失或为占位值）时返回 `503 AUTH_NOT_CONFIGURED`，应用本身与 `/health/live` 仍可启动。
 - 所有响应带 `X-Request-ID`（合法客户端 UUID 沿用，否则服务端生成）；Token 响应带 `Cache-Control: no-store` 与 `Pragma: no-cache`。
 
+v0.3.0 已落地的补充细节：
+
+- 稳定错误码新增：`404 SESSION_NOT_FOUND`（会话不存在或不可见）、`404 MESSAGE_NOT_FOUND`（消息不存在或不可见）、`409 MESSAGE_NOT_FEEDBACKABLE`（非 ASSISTANT 或非 COMPLETED 的消息不可反馈）、`503 DEPENDENCY_UNAVAILABLE`（未被业务层处理的数据库依赖异常，retryable=true）。不存在与不属于当前用户统一使用相同 404，不泄露资源归属。
+- 会话列表使用 D0 分页 envelope（`data.items` + 顶层 `meta`）；排序固定为 `last_message_at DESC, id DESC`（空会话排最后）；`message_count` 为该会话全部可见消息数；`last_message_preview` 取最高 `sequence_no` 消息正文，空白折叠为单个空格、截断 120 字符（超长保留前 119 字符加 `…`），空会话为 `null`。
+- 消息历史按 `(session_id, sequence_no)` 唯一索引与 `limit+1` 游标读取，`next_after_sequence_no` 为本页最后一条序号；`citations=[]`、`suggestions=[]`、`intent=null` 是本版真实边界，不伪造内容；历史只内嵌当前用户的 `feedback`。
+- 反馈 `PUT` 为完整替换：`rating` 必填仅 `like/dislike`，`comment` 为 0–1000 字符或 `null`（省略/`null` 清除原评论）；首次 `201`、更新 `200`，更新保留原 `id/created_at`；`DELETE` 幂等返回 `204`（无 body，仍带 `X-Request-ID`）。
+- 本版没有公开消息写接口；内部消息持久化（`ConversationService.append_message`）在事务内锁会话行并分配严格递增 `sequence_no`，供测试/联调与后续问答版本复用。
+
 ## 2. 权限与接口总览
 
 | 模块 | 方法 | 路径 | 权限 | 说明 |
@@ -915,8 +923,8 @@ sequenceDiagram
 
 ## 12. 客户端实现约束
 
-- REST 请求统一由 Axios 客户端处理 Token、请求 ID 和普通错误。
-- POST SSE 使用独立的 Fetch 流解析器，不使用 Axios 等待完整响应。
+- REST 请求统一由项目现有 typed REST 客户端（原生 Fetch 封装，`frontend/src/api/client.ts`）处理 Token、请求 ID 和普通错误。此处“统一 typed REST 客户端”是对 D0 早期“REST 必须由 Axios”表述的纠正：v0.1/v0.2 已验收实现均为该 typed Fetch 客户端，本版沿用，不引入 Axios。
+- POST SSE 使用独立的 Fetch 流解析器，不使用统一 REST 客户端等待完整响应。
 - SSE 解析器必须正确处理一个网络块包含多个事件、一个事件跨多个网络块和 UTF-8 汉字被拆包的情况，使用流式 `TextDecoder`。
 - 只有 `done` 才把回答标记为完成；`error` 或网络断开必须标记未完成。
 - 收到未知 SSE 事件时忽略并记录调试日志，保证协议可向后扩展。

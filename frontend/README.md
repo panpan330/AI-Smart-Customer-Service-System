@@ -1,6 +1,6 @@
-# AI Customer Service — Frontend (v0.2.0)
+# AI Customer Service — Frontend (v0.3.0)
 
-v0.2.0 前端：Vue 3 + TypeScript + Vite，在 v0.1 系统状态页基础上新增登录、注册、受保护首页与路由保护。
+v0.3.0 前端：Vue 3 + TypeScript + Vite，在 v0.1 系统状态页与 v0.2 登录/注册/认证恢复之上新增会话工作区：左侧会话列表（新建/分页/标题/预览/消息数）、右侧历史消息（游标加载更多）与已完成 AI 消息的反馈交互（点赞/点踩、可选文字说明、修改/取消）。
 
 ## 环境要求
 
@@ -30,22 +30,22 @@ npm run test        # vitest run（一次性，不留下 watch 进程）
 npm run build       # vue-tsc --noEmit && vite build
 ```
 
-生产构建产物输出到 `frontend/dist/`。
-
 ## 路由
 
 | 路径 | 权限 | 页面 |
 | --- | --- | --- |
-| `/login` | 公开（已登录跳 `/`） | 登录 |
-| `/register` | 公开（已登录跳 `/`） | 注册（邮箱/手机号二选一） |
+| `/login` | 公开（已登录跳工作区） | 登录 |
+| `/register` | 公开（已登录跳工作区） | 注册（邮箱/手机号二选一） |
 | `/status` | 公开 | 系统状态页（v0.1 功能） |
-| `/` | 需要登录 | 用户首页（欢迎信息、安全字段、退出、状态页入口） |
+| `/` | 需要登录 | 会话工作区（无选中会话状态） |
+| `/sessions/:session_id` | 需要登录 | 同一工作区并加载指定会话（深链，登录后安全恢复） |
 
-## 安全说明
+## 安全与实现说明
 
-- Access Token 仅保存在 `sessionStorage`（不使用 `localStorage`/Cookie/URL）。该方案仍受 XSS 风险影响，生产环境应评估更安全的 Token 存储或 Cookie 方案。
-- 页面刷新时先调用 `/auth/me` 恢复用户，失败则清除 Token。
-- API 客户端自动附加 `Authorization: Bearer` 与 `X-Request-ID`；认证接口以外的 `401` 会清除登录态并跳转登录。
-- 登录后的 `redirect` 仅允许站内路径，拒绝外部 URL。
-- 退出登录只清理客户端 Token/用户状态并跳转 `/login`（本版无后端登出接口）。
+- Access Token 仅保存在 `sessionStorage`（不使用 `localStorage`/Cookie/URL）；该方案仍受 XSS 风险影响，生产环境应评估更安全方案。
+- API 客户端自动附加 `Authorization: Bearer` 与 `X-Request-ID`；认证接口以外的 `401` 会清除登录态并跳转登录；支持动态 201/200 与无 body 204。
+- 退出登录清除认证与全部会话数据（避免串用户）；路由切换/卸载取消旧请求；消息按 `sequence_no` 去重与排序。
+- 消息与反馈只通过 Vue 文本插值渲染（不使用 `v-html`）；反馈 textarea `maxlength=1000` 并有可访问 label；输入框为空时发送 `null`。
+- 保存/删除反馈期间按钮禁用防重复提交，失败可重试且不乐观伪造成功。
+- 本版不显示聊天输入框、发送按钮、引用或追问占位，不伪造 AI 消息；非 COMPLETED 的 AI 消息显示状态而非正常回答。
 - 浏览器代码不包含任何 MySQL、Qdrant 或模型凭据；只有 `VITE_` 前缀变量会暴露给浏览器。

@@ -68,7 +68,7 @@ describe('router guards', () => {
     const { router, auth } = await freshRouter()
     await auth.login('alice@example.com', 'ExamplePass123!')
     await router.push('/login')
-    expect(router.currentRoute.value.name).toBe('home')
+    expect(router.currentRoute.value.name).toBe('workspace')
   })
 
   it('allows public /status without auth', async () => {

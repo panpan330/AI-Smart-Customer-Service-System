@@ -1,4 +1,11 @@
 import { API_BASE_URL } from './health'
+import type {
+  Feedback,
+  FeedbackPayload,
+  MessagePage,
+  SessionDetail,
+  SessionListEnvelope,
+} from '../types'
 
 export class ApiError extends Error {
   constructor(
@@ -13,7 +20,7 @@ export class ApiError extends Error {
 }
 
 interface ApiRequestOptions {
-  method?: 'GET' | 'POST'
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
   body?: unknown
   token?: string | null
   signal?: AbortSignal
@@ -24,9 +31,14 @@ interface EnvelopeLike<T> {
   error?: { code: string; message: string; retryable: boolean }
 }
 
+/**
+ * Typed REST client. `returnEnvelope` keeps the whole envelope (pagination
+ * list responses carry `meta` beside `data`); otherwise unwraps `data`.
+ */
 export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {},
+  returnEnvelope = false,
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -41,6 +53,10 @@ export async function apiRequest<T>(
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     signal: options.signal,
   })
+  // 204 无 body（如取消反馈）：直接返回
+  if (res.ok && res.status === 204) {
+    return undefined as T
+  }
   let envelope: EnvelopeLike<T> | undefined
   try {
     envelope = (await res.json()) as EnvelopeLike<T>
@@ -59,5 +75,92 @@ export async function apiRequest<T>(
   if (!envelope || envelope.data === undefined) {
     throw new ApiError(res.status, 'INVALID_RESPONSE', '响应格式错误', false)
   }
-  return envelope.data
+  return returnEnvelope ? (envelope as T) : envelope.data
+}
+
+// ---- v0.3 conversation API ----
+
+export interface ListSessionsParams {
+  page?: number
+  page_size?: number
+  status?: string
+}
+
+export async function listSessions(
+  params: ListSessionsParams,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<SessionListEnvelope> {
+  const query = new URLSearchParams()
+  if (params.page !== undefined) query.set('page', String(params.page))
+  if (params.page_size !== undefined) query.set('page_size', String(params.page_size))
+  if (params.status !== undefined) query.set('status', params.status)
+  const qs = query.toString()
+  return apiRequest<SessionListEnvelope>(
+    `/api/v1/sessions${qs ? `?${qs}` : ''}`,
+    { token, signal },
+    true,
+  )
+}
+
+export async function createSession(
+  payload: { title?: string | null },
+  token: string | null,
+): Promise<SessionDetail> {
+  return apiRequest<SessionDetail>('/api/v1/sessions', {
+    method: 'POST',
+    body: payload,
+    token,
+  })
+}
+
+export async function getSession(
+  sessionId: string,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<SessionDetail> {
+  return apiRequest<SessionDetail>(`/api/v1/sessions/${sessionId}`, {
+    token,
+    signal,
+  })
+}
+
+export async function getMessages(
+  sessionId: string,
+  params: { after_sequence_no?: number; limit?: number },
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<MessagePage> {
+  const query = new URLSearchParams()
+  if (params.after_sequence_no !== undefined) {
+    query.set('after_sequence_no', String(params.after_sequence_no))
+  }
+  if (params.limit !== undefined) query.set('limit', String(params.limit))
+  const qs = query.toString()
+  return apiRequest<MessagePage>(
+    `/api/v1/sessions/${sessionId}/messages${qs ? `?${qs}` : ''}`,
+    { token, signal },
+  )
+}
+
+export async function putFeedback(
+  messageId: string,
+  payload: FeedbackPayload,
+  token: string | null,
+): Promise<Feedback> {
+  return apiRequest<Feedback>(`/api/v1/messages/${messageId}/feedback`, {
+    method: 'PUT',
+    body: payload,
+    token,
+  })
+}
+
+export async function deleteFeedback(
+  messageId: string,
+  token: string | null,
+): Promise<void> {
+  return apiRequest<void>(`/api/v1/messages/${messageId}/feedback`, {
+    method: 'DELETE',
+    token,
+  })
 }

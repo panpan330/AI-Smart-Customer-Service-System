@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.request_id import get_request_id
 
@@ -70,6 +71,36 @@ class AuthNotConfiguredError(AppError):
             "认证服务未配置",
             status_code=503,
             retryable=True,
+        )
+
+
+class SessionNotFoundError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "SESSION_NOT_FOUND",
+            "会话不存在或无法访问",
+            status_code=404,
+            retryable=False,
+        )
+
+
+class MessageNotFoundError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "MESSAGE_NOT_FOUND",
+            "消息不存在或无法访问",
+            status_code=404,
+            retryable=False,
+        )
+
+
+class MessageNotFeedbackableError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "MESSAGE_NOT_FEEDBACKABLE",
+            "该消息当前不可反馈",
+            status_code=409,
+            retryable=False,
         )
 
 
@@ -158,5 +189,23 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "服务器内部错误",
                 {},
                 False,
+            ),
+        )
+
+    @app.exception_handler(SQLAlchemyError)
+    async def _handle_database_error(
+        request: Request, exc: SQLAlchemyError
+    ) -> JSONResponse:
+        # 未被业务层处理的数据库异常（连接失败/超时/未知约束冲突等）
+        # 统一为可重试的依赖错误，不透传 SQL、约束名或堆栈
+        logger.error("dependency error: exception_type=%s", type(exc).__name__)
+        return JSONResponse(
+            status_code=503,
+            content=_envelope(
+                get_request_id(request),
+                "DEPENDENCY_UNAVAILABLE",
+                "依赖服务暂不可用",
+                {},
+                True,
             ),
         )

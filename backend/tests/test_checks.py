@@ -16,10 +16,8 @@ def _settings(**kwargs) -> Settings:
         qwen_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         qwen_primary_model="qwen-max",
         qwen_aux_model="qwen-turbo",
-        openai_api_key="sk-openai-abc",
-        openai_base_url="https://api.openai.com/v1",
-        embedding_model="text-embedding-3-small",
-        embedding_dimensions=1536,
+        embedding_api_key="sk-dashscope-abc",
+        embedding_base_url="https://dashscope.test.invalid/api/v1",
     )
     base.update(kwargs)
     return Settings(**base)
@@ -81,25 +79,35 @@ class TestEmbeddingConfigCheck:
 
     async def test_missing_api_key_fails(self):
         with pytest.raises(ValueError):
-            await check_embedding_config(_settings(openai_api_key=""))
+            await check_embedding_config(_settings(embedding_api_key=""))
 
     async def test_missing_base_url_fails(self):
         with pytest.raises(ValueError):
-            await check_embedding_config(_settings(openai_base_url=""))
+            await check_embedding_config(_settings(embedding_base_url=""))
 
-    async def test_placeholder_model_fails(self):
+    async def test_old_openai_values_do_not_configure_embedding(self):
+        # OPENAI_* 已废弃：只有这些值时 embedding 仍为未配置
         with pytest.raises(ValueError):
             await check_embedding_config(
-                _settings(embedding_model="replace_after_model_selection")
+                Settings(
+                    _env_file=None,
+                    openai_api_key="sk-x",
+                    openai_base_url="https://api.openai.com/v1",
+                )
             )
 
-    async def test_missing_dimensions_fails(self):
-        with pytest.raises(ValueError):
-            await check_embedding_config(_settings(embedding_dimensions=None))
-
     async def test_two_groups_are_independent(self):
-        # llm 完整、embedding 缺维度时，embedding 检查失败但 llm 检查通过
-        broken = _settings(embedding_dimensions=None)
+        # llm 完整、embedding 缺 base url 时，embedding 检查失败但 llm 检查通过
+        broken = _settings(embedding_base_url="")
         await check_llm_config(broken)
         with pytest.raises(ValueError):
             await check_embedding_config(broken)
+
+    def test_model_and_dimensions_are_frozen(self):
+        # v0.5 冻结：其他模型/维度直接被 Settings 拒绝
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            Settings(embedding_model="text-embedding-3-small")
+        with pytest.raises(ValidationError):
+            Settings(embedding_dimensions=1536)

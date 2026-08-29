@@ -47,6 +47,26 @@ class _Ctx:
         return False
 
 
+def _chunks(n: int = 3, doc_id: str = "22222222-2222-2222-2222-222222222222") -> tuple:
+    from app.ai.indexing.config import chunk_content_hash, chunk_point_id
+    from app.ai.indexing.pipeline import ParsedChunk
+
+    config_hash = "c" * 64
+    return tuple(
+        ParsedChunk(
+            id=chunk_point_id(doc_id, config_hash, i, chunk_content_hash(f"c{i}")),
+            chunk_index=i,
+            heading=None,
+            content=f"c{i}",
+            content_hash=chunk_content_hash(f"c{i}"),
+            char_count=1,
+            segment_type="paragraph",
+            metadata_json={"source_type": "txt", "segment_type": "paragraph"},
+        )
+        for i in range(n)
+    )
+
+
 class SuccessIndexHandler:
     operation = "INDEX"
 
@@ -60,6 +80,7 @@ class SuccessIndexHandler:
             chunk_count=3,
             parser_version=self._parser,
             indexed_at=utc_now(),
+            chunks=_chunks(),
         )
 
 
@@ -82,6 +103,14 @@ class CrashIndexHandler:
 
     async def handle(self, job, doc, ctx):
         raise RuntimeError("secret crash detail")
+
+
+class LeaseLostIndexHandler:
+    operation = "INDEX"
+
+    async def handle(self, job, doc, ctx):
+        # 模拟外部步骤期间租约被接管：陈旧 worker 不得提交成功
+        raise RetryableJobError("LEASE_LOST", "任务租约已失效", stage="INDEX")
 
 
 def _seed(session: FakeSession, factory, tmp_path, doc_status="PROCESSING"):
@@ -171,6 +200,10 @@ class TestClaimRules:
         assert bound.status == "SUCCEEDED"
         assert session.documents["doc-1"].status == "READY"
         assert session.documents["doc-1"].active_index_version_id == "ver-1"
+        assert session.documents["doc-1"].chunk_count == 3
+        # 最终事务已持久化 Chunk（与 Qdrant 数量一致）
+        assert len(session.chunks) == 3
+        assert all(c.document_id == "doc-1" for c in session.chunks.values())
 
 
 class _DeleteStub:
@@ -306,10 +339,22 @@ class TestDeleteCompletion:
         session = FakeSession()
         factory = FakeFactory(session)
         doc, storage = _seed(session, factory, tmp_path)
-        # 写正式文件
+        # 写入正式文件与既有 Chunk 行
         final = storage.root / doc.storage_key
         final.parent.mkdir(parents=True)
         final.write_bytes(b"data")
+        from app.db.models.document_chunk import DocumentChunk
+
+        session.chunks["chunk-1"] = DocumentChunk(
+            id="chunk-1",
+            document_id=doc.id,
+            index_version_id="ver-1",
+            chunk_index=0,
+            content="c",
+            content_hash="h" * 64,
+            char_count=1,
+            metadata_json={},
+        )
         # 哨兵相邻文件（不应被递归删除）
         sentinel = final.parent / "sentinel.txt"
         sentinel.write_bytes(b"keep")
@@ -324,6 +369,121 @@ class TestDeleteCompletion:
         assert doc.chunk_count == 0
         assert not final.exists()
         assert sentinel.exists()  # 精确删除，不递归
+        assert len(session.chunks) == 0  # 同一最终事务删除全部 Chunk
+
+
+class TestLeaseLost:
+    async def test_lease_lost_does_not_complete(self, tmp_path):
+        session = FakeSession()
+        factory = FakeFactory(session)
+        doc, _ = _seed(session, factory, tmp_path)
+        job = _job(session, doc.id, "INDEX", target="ver-1")
+        worker, _ = _worker(
+            session, factory, tmp_path, [LeaseLostIndexHandler()]
+        )
+        await worker.run_once()
+        # 租约丢失 → RETRY_WAIT（重锁发现 owner 不匹配时不再改动）
+        assert job.status in ("RETRY_WAIT", "RUNNING")
+        assert doc.status == "PROCESSING"  # 不伪造 READY
+
+
+class TestTimeDrivenLease:
+    async def test_renew_failure_never_reaches_ready(self, tmp_path):
+        """心跳续租失败 → handler 中止 → job 不 SUCCEEDED、文档不 READY。"""
+        from app.ai.indexing.config import build_index_config, config_hash_of
+        from app.workers.handlers.index_document import IndexDocumentHandler
+        from tests.test_index_handler import FakeEmbedding, FakeVectorStore
+
+        session = FakeSession()
+        factory = FakeFactory(session)
+        doc, storage = _seed(session, factory, tmp_path)
+        # 写入真实源文件
+        final = storage.root / doc.storage_key
+        final.parent.mkdir(parents=True)
+        content = ("心跳失败测试内容。\n\n" + "用于验证租约丢失后不可成功。\n\n" * 40)
+        final.write_bytes(content.encode("utf-8"))
+        job = _job(session, doc.id, "INDEX", target="ver-1")
+        settings = _settings(embedding_batch_size=5, qdrant_upsert_batch_size=5)
+        handler = IndexDocumentHandler(
+            storage=storage,
+            settings=settings,
+            embedding_provider=FakeEmbedding(),
+            vector_store=FakeVectorStore(),
+            config_hash=config_hash_of(build_index_config(settings)),
+            heartbeat_interval=0.01,
+        )
+        worker, _ = _worker(session, factory, tmp_path, [handler])
+        # 心跳续租永远失败（模拟 owner/fence 丢失或 DB 续租失败）
+        async def _failing_renew(*args, **kwargs) -> bool:
+            return False
+
+        worker.renew_lease = _failing_renew  # type: ignore[method-assign]
+        await worker.run_once()
+        assert job.status != "SUCCEEDED"
+        assert session.documents["doc-1"].status != "READY"
+        assert session.documents["doc-1"].status == "PROCESSING"
+        assert len(session.chunks) == 0  # 未写 MySQL Chunk
+
+    async def test_delete_heartbeat_runs_and_stops(self, tmp_path):
+        """DELETE 使用同一时间驱动心跳：慢清理期间续租，结束后无残留任务。"""
+        import asyncio
+
+        from app.workers.handlers.delete_document import DeleteDocumentHandler
+
+        session = FakeSession()
+        factory = FakeFactory(session)
+        doc, storage = _seed(session, factory, tmp_path)
+        job = _job(session, doc.id, "DELETE")
+        doc.status = "DELETING"
+        renew_count = 0
+        release = asyncio.Event()
+
+        async def counting_renew() -> bool:
+            nonlocal renew_count
+            renew_count += 1
+            return True
+
+        class SlowDeleteStore:
+            async def collection_exists(self, name: str) -> bool:
+                await release.wait()  # 模拟慢 Qdrant 调用
+                return False  # 视为已清理（幂等）
+
+            async def delete_document_points(self, document_id, collection=None):
+                return None
+
+            async def count_document_points(self, document_id, collection=None):
+                return 0
+
+        handler = DeleteDocumentHandler(
+            storage, vector_store=SlowDeleteStore(), heartbeat_interval=0.01
+        )
+        ctx = {
+            "storage": storage,
+            "settings": _settings(),
+            "renew_lease": counting_renew,
+            "known_collections": lambda: _collections(),
+            "check_owner": lambda: _true_bool(),
+        }
+        task = asyncio.create_task(handler.handle(job, doc, ctx))
+        for _ in range(200):
+            if renew_count >= 1:
+                break
+            await asyncio.sleep(0.01)
+        assert renew_count >= 1  # 慢 Qdrant 调用期间心跳运行
+        release.set()
+        await task
+        remaining = {
+            t for t in asyncio.all_tasks() if t.get_name() == "lease-heartbeat"
+        }
+        assert not remaining  # 心跳已停止
+
+
+async def _collections() -> list[str]:
+    return ["c1"]
+
+
+async def _true_bool() -> bool:
+    return True
 
 
 class TestRenewLease:

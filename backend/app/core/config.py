@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "AI Customer Service"
-    app_version: str = "0.4.1"
+    app_version: str = "0.5.0"
     app_env: str = "development"
     log_level: str = "INFO"
     backend_host: str = "127.0.0.1"
@@ -43,18 +43,28 @@ class Settings(BaseSettings):
     qdrant_url: str = ""
     qdrant_api_key: SecretStr = SecretStr("")
     qdrant_collection_prefix: str = "ai_customer_service"
+    qdrant_operation_timeout_seconds: float = Field(default=30.0, gt=0)
+    qdrant_upsert_batch_size: int = Field(default=64, ge=1, le=1024)
 
-    # Qwen generation API
+    # Qwen generation API (frozen later; not called in v0.5)
     qwen_api_key: str = ""
     qwen_base_url: str = ""
     qwen_primary_model: str = ""
     qwen_aux_model: str = ""
 
-    # OpenAI Embedding API
-    openai_api_key: str = ""
-    openai_base_url: str = "https://api.openai.com/v1"
-    embedding_model: str = ""
-    embedding_dimensions: int | None = Field(default=None, gt=0)
+    # DashScope Dense Embedding API (frozen for v0.5)
+    embedding_api_key: SecretStr = SecretStr("")
+    embedding_base_url: str = ""
+    embedding_model: str = "qwen3.7-text-embedding"
+    embedding_dimensions: int = Field(default=1024, ge=1)
+    embedding_batch_size: int = Field(default=20, ge=1, le=20)
+    embedding_timeout_seconds: float = Field(default=30.0, gt=0)
+
+    # Structure-aware chunking (frozen for v0.5)
+    document_chunk_target_chars: int = Field(default=500, gt=0)
+    document_chunk_max_chars: int = Field(default=700, gt=0)
+    document_chunk_min_chars: int = Field(default=80, gt=0)
+    document_chunk_overlap_chars: int = Field(default=100, ge=0)
 
     # Argon2id password hashing
     argon2_time_cost: int = Field(default=3, gt=0)
@@ -93,6 +103,55 @@ class Settings(BaseSettings):
             )
         return value
 
+    @field_validator(
+        "document_chunk_target_chars",
+        "document_chunk_max_chars",
+        "document_chunk_min_chars",
+        "document_chunk_overlap_chars",
+    )
+    @classmethod
+    def _validate_chunk_relation(
+        cls, value: int, info: ValidationInfo
+    ) -> int:
+        def field_value(name: str) -> int:
+            if info.field_name == name:
+                return value
+            found = info.data.get(name)
+            if found is None:
+                found = cls.model_fields[name].default
+            return int(found)
+
+        overlap = field_value("document_chunk_overlap_chars")
+        target = field_value("document_chunk_target_chars")
+        maximum = field_value("document_chunk_max_chars")
+        minimum = field_value("document_chunk_min_chars")
+        if not (0 <= overlap < target <= maximum and 1 <= minimum <= target):
+            raise ValueError(
+                "chunk sizes must satisfy 0 <= overlap < target <= max and 1 <= min <= target"
+            )
+        return value
+
+    @field_validator("embedding_model")
+    @classmethod
+    def _validate_embedding_model(cls, value: str) -> str:
+        if value != "qwen3.7-text-embedding":
+            raise ValueError("v0.5 freezes EMBEDDING_MODEL to qwen3.7-text-embedding")
+        return value
+
+    @field_validator("embedding_dimensions")
+    @classmethod
+    def _validate_embedding_dimensions(cls, value: int) -> int:
+        if value != 1024:
+            raise ValueError("v0.5 freezes EMBEDDING_DIMENSIONS to 1024")
+        return value
+
+    @field_validator("embedding_base_url")
+    @classmethod
+    def _validate_embedding_base_url(cls, value: str) -> str:
+        if value and not value.startswith(("http://", "https://")):
+            raise ValueError("EMBEDDING_BASE_URL must start with http:// or https://")
+        return value.rstrip("/")
+
     @field_validator("cors_origins")
     @classmethod
     def _validate_cors_origins(cls, value: str) -> str:
@@ -105,6 +164,16 @@ class Settings(BaseSettings):
             if not origin.startswith(("http://", "https://")):
                 raise ValueError(f"invalid CORS origin: {origin!r}")
         return value
+
+    @property
+    def embedding_endpoint_url(self) -> str:
+        """Fixed DashScope service path appended to the user-provided base URL.
+
+        Users never configure the service path themselves; only the region
+        workspace base URL goes into `EMBEDDING_BASE_URL`.
+        """
+        base = self.embedding_base_url.rstrip("/")
+        return f"{base}/services/embeddings/text-embedding/text-embedding"
 
     @property
     def cors_origin_list(self) -> list[str]:

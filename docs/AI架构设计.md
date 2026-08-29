@@ -1,8 +1,8 @@
 # AI 架构设计
 
-> 设计阶段：D0  
+> 设计阶段：D0（v0.5.0 已实现文档入库链路：TXT/MD 解析、结构感知切块、DashScope Dense Embedding 与 Qdrant 索引；检索/门控/生成/SSE 仍为设计，未实现）
 > 架构类型：手工实现 RAG，不使用 LangChain/LlamaIndex 黑盒 Chain  
-> 运行模型：通义千问 API；Dense Embedding：OpenAI Embedding API；检索存储：Qdrant。
+> 运行模型：通义千问 API（未调用）；Dense Embedding：阿里云百炼 DashScope `qwen3.7-text-embedding`（1024 维，原生 HTTP API）；检索存储：Qdrant。
 
 ## 1. 设计目标
 
@@ -134,6 +134,8 @@ backend/app/ai/
 这样可以用 Fake Provider 离线测试核心流程，也能在不改业务代码的情况下切换具体模型。
 
 ## 4. 文档入库链路
+
+> v0.5.0 已实现：严格解码（utf-8-sig → gb18030，禁止替换字符）、NFC 规范化、TXT/Markdown 结构解析（标题路径/段落/列表/引用/代码块/表格/FAQ）、结构感知递归切块（目标 500 / 最大 700 / 最小 80 / 重叠 100 Unicode 字符）、UUIDv5 稳定 Chunk/Point ID、DashScope `qwen3.7-text-embedding` 1024 维批量 Embedding（20 条/批）、Qdrant Cosine Collection 幂等 upsert、`document_chunks` 持久化与同步删除。选择 1024 维而非 2560：在中文检索质量、Qdrant 存储成本与网络/延迟之间平衡；未来改变维度必须创建新 Collection 并重建（配置哈希随之变化）。
 
 ### 4.1 流程图
 

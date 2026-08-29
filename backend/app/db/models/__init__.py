@@ -10,6 +10,7 @@ from app.db.models.document import (
     DocumentFailureStage,
     DocumentStatus,
 )
+from app.db.models.document_chunk import DocumentChunk
 from app.db.models.document_job import (
     DocumentJob,
     DocumentJobOperation,
@@ -39,6 +40,7 @@ __all__ = [
     "ChatSession",
     "ChatSessionStatus",
     "Document",
+    "DocumentChunk",
     "DocumentFailureStage",
     "DocumentJob",
     "DocumentJobOperation",

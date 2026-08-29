@@ -1,8 +1,14 @@
 """MySQL-persistent document worker: recovery, lease claim, fence-protected state machine.
 
-The worker core is decoupled from FastAPI routes. INDEX jobs without a bound
-target_index_version_id are never claimed; unbound uploads stay PENDING until a
-real index version exists (v0.5). Production registers only the DELETE handler.
+v0.5 registers the real INDEX and upgraded DELETE handlers. INDEX jobs without
+a bound target_index_version_id are never claimed; unbound v0.4 uploads stay
+PENDING until `ensure_current_index` binds them at startup.
+
+Every external step (parse/embed/Qdrant/file) happens in a handler; the
+worker's final MySQL transaction is the only place chunks are persisted and
+the document is marked READY/DELETED — MySQL can never claim success the
+handlers did not achieve, and stale workers cannot write success after losing
+their lease.
 """
 
 import logging
@@ -13,12 +19,16 @@ from datetime import datetime, timedelta
 import anyio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai.indexing.pipeline import ParsedChunk
 from app.core.config import Settings
 from app.db.models.document import Document
+from app.db.models.document_chunk import DocumentChunk
 from app.db.models.document_job import DocumentJob
 from app.db.models.user import utc_now
+from app.repositories.document_chunk_repository import DocumentChunkRepository
 from app.repositories.document_job_repository import DocumentJobRepository
 from app.repositories.document_repository import DocumentRepository
+from app.repositories.index_version_repository import IndexVersionRepository
 from app.storage.local_document_storage import LocalDocumentStorage
 from app.workers.handlers.base import (
     DocumentJobHandler,
@@ -31,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 _DELETING_STATES = ("DELETING", "DELETE_FAILED", "DELETED")
 _DELETE_OPERATION = "DELETE"
+_STAGE_BY_OPERATION = {"INDEX": "INDEX", "DELETE": "DELETE"}
 
 
 class DocumentWorker:
@@ -111,14 +122,15 @@ class DocumentWorker:
         job.lease_expires_at = None
         if doc is None:
             return
+        stage = _STAGE_BY_OPERATION.get(job.operation, "INDEX")
         if job.operation == "INDEX" and doc.status == "PROCESSING":
             doc.status = "FAILED"
-            doc.failure_stage = "INDEX"
+            doc.failure_stage = stage
             doc.error_code = "ATTEMPT_LIMIT"
             doc.error_message = "达到最大尝试次数"
         elif job.operation == _DELETE_OPERATION and doc.status == "DELETING":
             doc.status = "DELETE_FAILED"
-            doc.failure_stage = "DELETE"
+            doc.failure_stage = stage
             doc.error_code = "ATTEMPT_LIMIT"
             doc.error_message = "达到最大尝试次数"
 
@@ -145,9 +157,12 @@ class DocumentWorker:
             await session.commit()
             return jobs
 
-    # ---- per-job processing (independent session per task) ----
+    # ---- per-job processing ----
 
     async def _process_job(self, job_id: str, owner: str) -> None:
+        # 阶段 1：短事务校验并立即提交，释放 job 行锁——外部步骤（解析/
+        # Embedding/Qdrant）可能持续数分钟，期间续租必须能从其他会话更新
+        # 同一行，否则产生 MySQL 1205 锁等待。
         async with self._factory() as session:
             job_repo = DocumentJobRepository(session)
             doc_repo = DocumentRepository(session)
@@ -168,99 +183,123 @@ class DocumentWorker:
                 job.lease_expires_at = None
                 await session.commit()
                 return
-            try:
-                result = await handler.handle(job, doc, self._ctx())
-            except RetryableJobError as exc:
-                await self._schedule_retry(
-                    session, job_repo, doc_repo, job_id, owner, doc,
-                    exc.code, exc.safe_message,
-                )
-                return
-            except PermanentJobError as exc:
-                await self._fail(
-                    session, job_repo, doc_repo, job_id, owner, doc,
-                    exc.code, exc.safe_message,
-                )
-                return
-            except Exception as exc:  # 未预期异常：隔离，不崩溃整批
-                logger.error(
-                    "job unhandled error: job_id=%s exception_type=%s",
-                    job_id,
-                    type(exc).__name__,
-                )
-                await self._schedule_retry(
-                    session, job_repo, doc_repo, job_id, owner, doc,
-                    "INTERNAL_ERROR", "任务处理内部错误",
-                )
-                return
+            await session.commit()  # 释放行锁后再执行外部步骤
+
+        # 阶段 2：外部步骤（handler 通过 ctx 用独立会话续租/校验 owner）
+        try:
+            result = await handler.handle(job, doc, self._ctx(job_id, owner))
+        except RetryableJobError as exc:
+            await self._schedule_retry(
+                job_id, owner, doc, exc.code, exc.safe_message, exc.stage
+            )
+            return
+        except PermanentJobError as exc:
+            await self._fail(
+                job_id, owner, doc, exc.code, exc.safe_message, exc.stage
+            )
+            return
+        except Exception as exc:  # 未预期异常：隔离，不崩溃整批
+            logger.error(
+                "job unhandled error: job_id=%s exception_type=%s",
+                job_id,
+                type(exc).__name__,
+            )
+            await self._schedule_retry(
+                job_id, owner, doc, "INTERNAL_ERROR", "任务处理内部错误", "INDEX"
+            )
+            return
+
+        # 阶段 3：最终事务（重新加锁并校验 owner 后提交）
+        async with self._factory() as session:
+            job_repo = DocumentJobRepository(session)
+            doc_repo = DocumentRepository(session)
             await self._complete(session, job_repo, doc_repo, job_id, owner, doc, result)
 
-    def _ctx(self) -> dict[str, object]:
-        return {"storage": self._storage, "settings": self._settings}
+    def _ctx(self, job_id: str, owner: str) -> dict[str, object]:
+        return {
+            "storage": self._storage,
+            "settings": self._settings,
+            "renew_lease": lambda: self.renew_lease(job_id, owner),
+            "check_owner": lambda: self.owns_job(job_id, owner),
+            "known_collections": self._known_collections,
+        }
+
+    async def _known_collections(self) -> list[str]:
+        async with self._factory() as session:
+            return await IndexVersionRepository(session).list_collection_names()
 
     # ---- retry / fail / complete ----
 
     async def _schedule_retry(
         self,
-        session: AsyncSession,
-        job_repo: DocumentJobRepository,
-        doc_repo: DocumentRepository,
         job_id: str,
         owner: str,
         doc: Document,
         code: str,
         message: str,
+        stage: str,
     ) -> None:
-        now = self._clock()
-        job = await job_repo.lock_job(job_id)
-        if (
-            job is None
-            or job.status != "RUNNING"
-            or job.lease_owner != owner
-        ):
-            return
-        attempt = job.attempt_count or 0
-        if attempt < job.max_attempts:
-            job.status = "RETRY_WAIT"
-            job.available_at = now + timedelta(seconds=self._backoff_seconds(attempt))
-            job.last_error_code = code
-            job.last_error_message = message[:500]
-            job.lease_owner = None
-            job.lease_expires_at = None
-        else:
-            await self._finalize_failed(job_repo, job, doc, now, code, message)
-        await session.commit()
+        async with self._factory() as session:
+            job_repo = DocumentJobRepository(session)
+            doc_repo = DocumentRepository(session)
+            now = self._clock()
+            job = await job_repo.lock_job(job_id)
+            if (
+                job is None
+                or job.status != "RUNNING"
+                or job.lease_owner != owner
+            ):
+                return
+            attempt = job.attempt_count or 0
+            if attempt < job.max_attempts:
+                job.status = "RETRY_WAIT"
+                job.available_at = now + timedelta(seconds=self._backoff_seconds(attempt))
+                job.last_error_code = code
+                job.last_error_message = message[:500]
+                job.lease_owner = None
+                job.lease_expires_at = None
+            else:
+                locked_doc = await doc_repo.get(doc.id)
+                await self._finalize_failed(
+                    job_repo, job, locked_doc, now, code, message, stage
+                )
+            await session.commit()
 
     async def _fail(
         self,
-        session: AsyncSession,
-        job_repo: DocumentJobRepository,
-        doc_repo: DocumentRepository,
         job_id: str,
         owner: str,
         doc: Document,
         code: str,
         message: str,
+        stage: str,
     ) -> None:
-        now = self._clock()
-        job = await job_repo.lock_job(job_id)
-        if (
-            job is None
-            or job.status != "RUNNING"
-            or job.lease_owner != owner
-        ):
-            return
-        await self._finalize_failed(job_repo, job, doc, now, code, message)
-        await session.commit()
+        async with self._factory() as session:
+            job_repo = DocumentJobRepository(session)
+            doc_repo = DocumentRepository(session)
+            now = self._clock()
+            job = await job_repo.lock_job(job_id)
+            if (
+                job is None
+                or job.status != "RUNNING"
+                or job.lease_owner != owner
+            ):
+                return
+            locked_doc = await doc_repo.get(doc.id)
+            await self._finalize_failed(
+                job_repo, job, locked_doc, now, code, message, stage
+            )
+            await session.commit()
 
     async def _finalize_failed(
         self,
         job_repo: DocumentJobRepository,
         job: DocumentJob,
-        doc: Document,
+        doc: Document | None,
         now: datetime,
         code: str,
         message: str,
+        stage: str,
     ) -> None:
         job.status = "FAILED"
         job.finished_at = now
@@ -272,12 +311,12 @@ class DocumentWorker:
             return
         if job.operation == "INDEX" and doc.status == "PROCESSING":
             doc.status = "FAILED"
-            doc.failure_stage = "INDEX"
+            doc.failure_stage = stage
             doc.error_code = code
             doc.error_message = message[:500]
         elif job.operation == _DELETE_OPERATION and doc.status == "DELETING":
             doc.status = "DELETE_FAILED"
-            doc.failure_stage = "DELETE"
+            doc.failure_stage = stage
             doc.error_code = code
             doc.error_message = message[:500]
 
@@ -308,13 +347,18 @@ class DocumentWorker:
             await session.commit()
             return
         if job.operation == "INDEX":
-            await self._complete_index(job_repo, job, locked_doc, result, now)
+            await self._complete_index(
+                session, job_repo, job, locked_doc, result, now
+            )
         else:
-            await self._complete_delete(job_repo, job, locked_doc, now)
+            await self._complete_delete(
+                session, job_repo, job, locked_doc, now
+            )
         await session.commit()
 
     async def _complete_index(
         self,
+        session: AsyncSession,
         job_repo: DocumentJobRepository,
         job: DocumentJob,
         doc: Document,
@@ -330,23 +374,31 @@ class DocumentWorker:
             return
         if doc.status != "PROCESSING":
             await self._finalize_failed(
-                job_repo, job, doc, now, "INVALID_STATE", "文档状态不允许索引完成"
+                job_repo, job, doc, now, "INVALID_STATE", "文档状态不允许索引完成", "INDEX"
             )
             return
         # 结果校验：target 匹配、chunk>0、parser 非空、indexed_at 非空，否则不得进入 READY
+        target_id = result.index_version_id
         if (
-            result.index_version_id != job.target_index_version_id
+            target_id is None
+            or target_id != job.target_index_version_id
             or result.chunk_count is None
             or result.chunk_count < 1
             or not result.parser_version
             or result.indexed_at is None
+            or len(result.chunks) != result.chunk_count
         ):
             await self._finalize_failed(
-                job_repo, job, doc, now, "INVALID_RESULT", "索引结果无效"
+                job_repo, job, doc, now, "INVALID_RESULT", "索引结果无效", "INDEX"
             )
             return
+        # 最终事务：批量替换 Chunk + 文档 READY + job SUCCEEDED
+        chunk_repo = DocumentChunkRepository(session)
+        await chunk_repo.replace_document_chunks(
+            [_chunk_row(doc.id, target_id, chunk) for chunk in result.chunks]
+        )
         doc.status = "READY"
-        doc.active_index_version_id = result.index_version_id
+        doc.active_index_version_id = target_id
         doc.parser_version = result.parser_version
         doc.chunk_count = result.chunk_count
         doc.indexed_at = result.indexed_at
@@ -362,6 +414,7 @@ class DocumentWorker:
 
     async def _complete_delete(
         self,
+        session: AsyncSession,
         job_repo: DocumentJobRepository,
         job: DocumentJob,
         doc: Document,
@@ -377,7 +430,9 @@ class DocumentWorker:
             job.lease_expires_at = None
             return
         if doc.status == "DELETING":
-            # handler 已确认文件不存在；保留审计元数据（name/hash/indexed/parser）
+            # handler 已确认 Qdrant/文件清理成功；同一事务删除 Chunk 并置 DELETED
+            chunk_repo = DocumentChunkRepository(session)
+            await chunk_repo.delete_document_chunks(doc.id)
             doc.status = "DELETED"
             doc.deleted_at = now
             doc.active_index_version_id = None
@@ -394,10 +449,10 @@ class DocumentWorker:
             return
         # 不相容状态：受控失败，不倒退文档状态
         await self._finalize_failed(
-            job_repo, job, doc, now, "INVALID_STATE", "文档状态不允许删除完成"
+            job_repo, job, doc, now, "INVALID_STATE", "文档状态不允许删除完成", "DELETE"
         )
 
-    # ---- lease renewal ----
+    # ---- lease / ownership ----
 
     async def renew_lease(self, job_id: str, owner: str) -> bool:
         """Extend a lease; only the current RUNNING owner may do so."""
@@ -413,6 +468,16 @@ class DocumentWorker:
             await session.commit()
             return ok
 
+    async def owns_job(self, job_id: str, owner: str) -> bool:
+        """True only while the job is still RUNNING and owned by this worker."""
+        async with self._factory() as session:
+            job = await DocumentJobRepository(session).get_job(job_id)
+            return (
+                job is not None
+                and job.status == "RUNNING"
+                and job.lease_owner == owner
+            )
+
     # ---- helpers ----
 
     def _backoff_seconds(self, attempt: int) -> float:
@@ -421,3 +486,22 @@ class DocumentWorker:
         delay = min(base * (2 ** max(attempt - 1, 0)), cap)
         jitter = (uuid.uuid4().int % 100) / 100.0 * delay * 0.2 - delay * 0.1
         return float(max(0.1, delay + jitter))
+
+
+def _chunk_row(
+    document_id: str, index_version_id: str, chunk: ParsedChunk
+) -> DocumentChunk:
+    return DocumentChunk(
+        id=chunk.id,
+        document_id=document_id,
+        index_version_id=index_version_id,
+        chunk_index=chunk.chunk_index,
+        heading=chunk.heading,
+        page_start=None,
+        page_end=None,
+        content=chunk.content,
+        content_hash=chunk.content_hash,
+        char_count=chunk.char_count,
+        token_count=None,
+        metadata_json=chunk.metadata_json,
+    )

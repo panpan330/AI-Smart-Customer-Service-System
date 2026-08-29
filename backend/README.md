@@ -1,6 +1,6 @@
-# AI Customer Service — Backend (v0.4.1)
+# AI Customer Service — Backend (v0.5.0)
 
-v0.4.1 为执行代理交接与版本元数据校正补丁：当前发布版本统一为 `0.4.1`，并修正健康检查文档示例；业务行为与 v0.4.0 完全一致，未改动数据库、接口契约、依赖或 Worker 逻辑。
+v0.5.0 后端：把 v0.4"已安全接收但等待索引"的闭环升级为真实 Dense 入库链路。新增：TXT/Markdown 严格解码与结构解析（`text-structure-v1`）、结构感知递归切块（`structure-recursive` v1，目标 500 / 最大 700 / 最小 80 / 重叠 100 Unicode 字符）、稳定 UUIDv5 Chunk/Point ID、DashScope `qwen3.7-text-embedding`（1024 维，原生 HTTP，无 SDK）、Qdrant Dense Collection（Cosine，幂等 upsert）、生产 INDEX Worker（含租约续期与 fence 检查）、`document_chunks` 持久化（Alembic 0004）与升级后的 DELETE 链路（Qdrant 全版本精确清理 + 文件删除 + 同一最终事务删除 Chunk 并标记 DELETED）。v0.4.1 为版本元数据与执行代理交接补丁。
 
 v0.4.0 后端：在 v0.1 健康检查、v0.2 认证、v0.3 会话与反馈之上新增知识库元数据与异步任务闭环：`knowledge_bases`/`index_versions`/`documents`/`document_jobs` 四张表与第三个 Alembic 迁移、多知识库管理 REST API、TXT/MD 流式安全上传（内容嗅探 + SHA-256 + 原子移动）、文档查询/重试/幂等删除、MySQL 持久 Worker（租约/领取/退避/恢复/真实 DELETE handler）以及本地角色管理 CLI。
 
@@ -8,7 +8,8 @@ v0.4.0 后端：在 v0.1 健康检查、v0.2 认证、v0.3 会话与反馈之上
 
 - Python 3.12（Windows 原生）
 - MySQL 8（业务表、认证与任务队列需要）
-- Qdrant 服务（可选，`/health/ready` 探测需要；本版只读 `get_collections()`，不写入）
+- Qdrant 服务（`/health/ready` 探测与 v0.5 Dense 索引需要；通过 `QDRANT_URL`/`QDRANT_API_KEY` 访问）
+- DashScope Embedding API（`qwen3.7-text-embedding`，1024 维；Worker 索引时调用）
 
 ## 安装
 
@@ -27,7 +28,7 @@ python -m venv .venv
 .\.venv\Scripts\python -m alembic current
 ```
 
-迁移链：`86c11c058c26`（users）→ `5bacd344b4eb`（会话/消息/反馈）→ `27b9b0125f7d`（head，知识库四表）。`0003` 按 knowledge_bases → index_versions → documents → document_jobs 建表，`downgrade()` 反序。`documents.active_content_hash` 为 STORED 生成列（DELETED 时输出 NULL，使 `uk_documents_kb_active_hash` 支持删除后重传）。`backend/database/schema.sql` 提供从空库初始化的完整 schema（八表）。真实开发库只执行 upgrade。
+迁移链：`86c11c058c26`（users）→ `5bacd344b4eb`（会话/消息/反馈）→ `27b9b0125f7d`（知识库四表）→ `3f6c9d2e1a4b`（head，document_chunks）。`0003` 按 knowledge_bases → index_versions → documents → document_jobs 建表，`downgrade()` 反序；`0004` 只新增 `document_chunks`（唯一 `(document_id, index_version_id, chunk_index)`、FK RESTRICT、`chunk_index >= 0`、`char_count > 0`）。`documents.active_content_hash` 为 STORED 生成列（DELETED 时输出 NULL，使 `uk_documents_kb_active_hash` 支持删除后重传）。`backend/database/schema.sql` 提供从空库初始化的完整 schema（九表）。真实开发库只执行 upgrade。
 
 ## 角色管理 CLI
 
@@ -41,13 +42,14 @@ python -m app.cli.users set-role --user-id <uuid> --role user
 ## Worker
 
 ```powershell
-python -m app.workers.main --once        # 单轮：恢复 + 领取 + 处理
+python -m app.workers.main --once        # 单轮：确保索引版本 + 恢复 + 领取 + 处理
 python -m app.workers.main                # 循环模式（Ctrl+C 退出）
 ```
 
-- 使用 `FOR UPDATE SKIP LOCKED` 领取，租约过期恢复、指数退避、fence token 防陈旧 Worker 覆盖。
-- 生产只注册 DELETE handler；**未绑定 `target_index_version_id` 的 INDEX 任务不被领取**，普通上传的文档保持 PROCESSING（"等待索引"），直到 v0.5 真实索引 Worker 可用。不伪造索引成功。
-- Worker 是独立进程；FastAPI lifespan 不自动启动轮询。
+- 使用 `FOR UPDATE SKIP LOCKED` 领取，租约过期恢复、指数退避、fence token 防陈旧 Worker 覆盖；长任务处理期间以不大于 lease/3 的间隔续租。
+- 启动时先执行 `ensure_current_index`：按冻结配置计算 canonical config hash，创建/复用 `index_versions` 行与项目专属 Qdrant Collection（同名但 schema 不一致时永久失败，绝不删除/覆盖），并把 v0.4 遗留的未绑定 INDEX 任务原子绑定到当前版本。
+- 生产注册真实 `INDEX` 与 `DELETE` handler。INDEX：精确读取 → 解析 → 切块 → DashScope Embedding（20 条/批）→ Qdrant 幂等 upsert → Worker 最终 MySQL 事务替换 `document_chunks` 并置 `READY`。DELETE：按已知 Collection 逐一对 `document_id` 精确过滤删除并核对为零 → 精确删除文件 → 同一事务删除 Chunk 并置 `DELETED`。
+- Worker 是独立进程；FastAPI lifespan 不自动启动轮询。进程内只创建一个 Qdrant/HTTP 客户端，退出时关闭；禁止跨事件循环复用。
 
 ## 检查与测试
 
@@ -65,7 +67,7 @@ python -m app.workers.main                # 循环模式（Ctrl+C 退出）
 
 ## 接口
 
-健康检查（v0.1，版本 `0.4.1`）：`GET /health/live`、`GET /health/ready`（模型占位时 503 为预期，MySQL/Qdrant 为 up）。
+健康检查（v0.1，版本 `0.5.0`）：`GET /health/live`、`GET /health/ready`（Qwen 未配置时 503 为预期，MySQL/Qdrant 为 up、`embedding_config=configured`）。
 
 认证（v0.2）：`POST /auth/register`、`POST /auth/login`、`GET /auth/me`。
 

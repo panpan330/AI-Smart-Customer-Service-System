@@ -31,6 +31,9 @@ class DocumentStatus(StrEnum):
 
 
 class DocumentFailureStage(StrEnum):
+    PARSE = "PARSE"
+    CHUNK = "CHUNK"
+    EMBED = "EMBED"
     INDEX = "INDEX"
     DELETE = "DELETE"
 

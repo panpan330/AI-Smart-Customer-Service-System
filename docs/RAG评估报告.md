@@ -1,7 +1,19 @@
 # RAG 评估报告
 
-> 当前状态：评测协议已冻结，尚未执行。  
+> 当前状态：评测协议已冻结；v0.5.0 已完成的只是**索引工程证据**（见下方"v0.5 索引工程证据"），检索准确率、回答质量与幻觉指标**尚未执行**，本文不会填写推测或模拟成绩。
 > 本文不会填写推测或模拟成绩；实现完成后由评测脚本生成原始结果，再补充真实数据、失败样本和结论。
+
+## 0. v0.5 索引工程证据（已实测）
+
+本节只记录 v0.5.0 真实联调可核验的索引工程事实（第 15 节联调矩阵），**不宣称任何检索准确率或幻觉指标**（需 v0.6+ 检索与 v1.4 评测执行）：
+
+1. **确定性**：相同 TXT 重复解析/切块得到逐字相同的 Chunk 正文、`content_hash` 与 UUIDv5 Point ID 集合（前后两次点 ID 集合哈希一致）。
+2. **数量一致**：真实上传 TXT 处理到 `READY` 后，`document.chunk_count`、`document_chunks` 计数与 Qdrant 该 `document_id` 的 Point 计数三者相等且 > 0。
+3. **增量性**：新增第二份结构化 Markdown 后，第一份 TXT 的 Point ID 集合哈希与数量完全不变；重复运行 Worker（无待处理任务）不新增 Point/Chunk；同库重复上传相同文件仍 `409 DUPLICATE_DOCUMENT`，无新 job/Embedding/Point。
+4. **同步删除**：删除 TXT 后按 `document_id` 验证 Qdrant 0 Point、MySQL Chunk 0、文件不存在；同时另一文档的 Point ID 集合哈希与数量不变。删除 MD 同样三处清零。
+5. **可选项**：真实 Embedding probe 成功返回模型、单向量与 1024 维；usage 仅记录 total_tokens 安全汇总（不持久化向量到 MySQL）。
+
+检索/回答指标（precision/recall、引用准确率、幻觉率等）将在对应版本评测后填写。
 
 ## 1. 评估目标
 

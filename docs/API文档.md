@@ -121,7 +121,14 @@ v0.4.0 已落地的补充细节：
 - 文档删除：PROCESSING/READY/FAILED → DELETING 并取消该文档 PENDING/RETRY_WAIT 的 INDEX job、建 DELETE job（`202`）；DELETING 返回同一活动 job（`202`）；DELETE_FAILED 需先 `/retry`（`409`）；DELETED `204` 无 body 带 `X-Request-ID`；对 RUNNING INDEX 不篡改 lease，Worker 完成阶段发现 DELETING 时任务置 CANCELLED，绝不把文档改回 READY。
 - 任务与 Worker：`document_jobs` 持久化 `PENDING/RUNNING/RETRY_WAIT/SUCCEEDED/FAILED/CANCELLED`；`FOR UPDATE SKIP LOCKED` 领取且 INDEX 必须绑定 `target_index_version_id`（v0.4 普通上传的未绑定 INDEX 保持 PENDING 不被领取）；fence token 防陈旧 Worker 覆盖；指数退避（base×2^(attempt-1) 封顶 + 小抖动）；过期租约恢复不增加 attempt_count、INDEX 遇到删除中/已删除文档直接 CANCELLED；DELETE handler 只删除精确文件（不存在视为成功）、非法 storage key 为 permanent 安全错误。
 - 内部消息：`documents.active_content_hash` 为 STORED 生成列（`CASE WHEN status <> 'DELETED' THEN content_hash ELSE NULL END`），应用不得手工赋值；详情 API 返回 `content_hash` 但不返回 storage_key/绝对路径/lease/正文。
-- 本版没有真实 INDEX handler、没有 Embedding/Qdrant 写入；"未真实索引"边界如实体现在 API 状态、运行指南与 UI（上传停留在 PROCESSING/等待索引）。
+- 本版（v0.4）没有真实 INDEX handler、没有 Embedding/Qdrant 写入；"未真实索引"边界如实体现在 API 状态、运行指南与 UI（上传停留在 PROCESSING/等待索引）。**该边界属于 v0.4，v0.5.0 已实现真实索引**。
+
+v0.5.0 已落地的补充细节：
+
+- 上传契约不变（`202 processing + pending job`）；Worker 启动时把未绑定 INDEX 任务绑定到当前索引版本并领取处理。
+- Worker 成功后：列表/详情真实显示 `ready`、`chunk_count > 0`、`indexed_at` 与 `active_index_version`（详情字段）；失败详情仍只显示安全 stage/code/message（新增 `PARSE`/`CHUNK`/`EMBED` 阶段）。
+- 删除最终状态按原契约；DELETE Worker 现在会清理 Qdrant 全版本 Point、精确删除原文件并在同一事务删除 `document_chunks`，随后文档进入 `DELETED`（列表默认不再返回）。
+- `/health/ready` 中 `embedding_config` 基于 DashScope 新字段（`EMBEDDING_API_KEY`/`EMBEDDING_BASE_URL`）；Qwen 未配置时总体 503 为预期。
 
 ## 2. 权限与接口总览
 
@@ -163,11 +170,11 @@ v0.4.0 已落地的补充细节：
 {
   "status": "ok",
   "service": "backend",
-  "version": "0.4.1"
+  "version": "0.5.0"
 }
 ```
 
-> v0.4.1 仅校正发布元数据（当前版本号与健康检查示例），不改变任何 API 行为；接口契约与历史版本记录不变。
+> v0.5.0 起健康检查版本号随发布元数据更新（v0.4.1 仅校正元数据与示例）；不改变任何 API 行为。
 
 ### 3.2 `GET /health/ready`
 

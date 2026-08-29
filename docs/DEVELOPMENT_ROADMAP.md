@@ -25,12 +25,12 @@
 | 向量与稀疏检索 | Qdrant，Dense Vector + BM25 |
 | 检索融合 | 两路并行召回，使用 RRF 融合；相关性门控单独处理 |
 | 生成模型 | 通义千问 API，具体模型通过环境变量配置 |
-| Dense Embedding | OpenAI Embedding API，具体模型和维度通过环境变量配置 |
+| Dense Embedding | 阿里云百炼 DashScope 原生 HTTP API；`qwen3.7-text-embedding`，1024 维 |
 | RAG 实现 | 直接调用模型和数据库 SDK，自行实现核心流程，不使用黑盒 Chain |
 | 流式协议 | 后端 POST SSE；前端使用 Fetch + ReadableStream 消费 |
 | 开发运行 | 按组件选择最合适的环境：能在 Windows 稳定运行且便于调试的组件优先原生运行；Linux/容器版本更成熟或安装隔离更有价值的组件运行在 Ubuntu Docker；全部地址通过环境变量配置 |
 
-以下参数暂不写死：模型具体版本、Embedding 维度、Chunk 大小、Overlap、Dense/BM25 Top-K、最终证据数量、相关性阈值、历史轮数。它们必须通过配置和评测确定，而不是凭感觉固定。
+`v0.5.0` 首版索引参数冻结为：`qwen3.7-text-embedding`、1024 维、结构感知目标 500 字符、最大 700、最小 80、Overlap 100；这些值同时进入索引配置哈希，变更时不得复用旧 Collection。Dense/BM25 Top-K、最终证据数量、相关性阈值、历史轮数和 Qwen 生成模型仍需在后续对应版本通过评测冻结。
 
 ### 2.1 已验证的开发环境拓扑
 
@@ -43,7 +43,7 @@
 | 上传文件与本地运行数据 | Windows 原生 | 目录可配置并由 Git 忽略 |
 | Qdrant 1.18.2 | Ubuntu VM 上的独立 Docker 容器 | 本项目使用独立容器、独立数据卷和独立宿主机端口；不得操作同一 VM 上其他项目的容器或数据卷 |
 | RRF、证据门控、Prompt 与 SSE 编排 | Windows FastAPI 进程 | 属于应用业务逻辑，不下沉到容器脚本 |
-| 通义千问、OpenAI Embedding | 外部 API | Key 只保存在本地 `.env`，模型 ID 后续按账号可用性和评测冻结 |
+| 通义千问、DashScope Embedding | 外部 API | Key 只保存在本地 `.env`；Dense 模型已冻结为 `qwen3.7-text-embedding` 1024 维，Qwen 生成模型后续冻结 |
 | OCR（后续版本） | 待实测后决定，倾向 Ubuntu Docker | 不在核心版本前引入 |
 
 仓库和公开文档不记录开发机私有 IP、登录凭据或真实 API Key。面试官可以把 Qdrant 部署在任意主机，只需修改 `QDRANT_URL`；代码不得依赖固定网络拓扑。
@@ -72,7 +72,7 @@ flowchart LR
 - Application Service 负责用例编排和事务边界。
 - Repository 负责 MySQL 持久化，不允许 AI 模块直接拼接业务 SQL。
 - RAG Orchestrator 负责查询改写、检索、证据治理、Prompt、流式生成和引用解析。
-- Provider 接口隔离 Qwen、OpenAI Embedding 和 Qdrant，便于替换模型及编写测试替身。
+- Provider 接口隔离 Qwen、DashScope Embedding 和 Qdrant，便于替换模型及编写测试替身。
 - 文档入库异步执行；上传接口只创建文档和任务，Worker 负责解析、切块和索引。
 - MySQL 保存业务事实和状态，Qdrant 保存可重建的检索索引；两者通过稳定的 document_id/chunk_id 关联。
 
@@ -87,7 +87,7 @@ flowchart LR
 7. SSE 必须来自模型的真实增量输出，不能把完整答案用定时器伪装成流式。
 8. 文档删除必须同步处理 Qdrant 数据；失败任务必须可重试且不能静默留下脏状态。
 9. 模型、切块或检索配置变更必须记录索引版本；Embedding 模型/维度变更必须重建新集合。
-10. 每个版本只能在 Reasonix 完成自动测试、真实联调和自我代码审查，并由 Codex 对验收证据确认后进入下一版。
+10. 每个版本只能在当前执行代理完成自动测试、真实联调和自我代码审查，并由 Codex 对验收证据确认后进入下一版。
 
 ## 5. 小版本路线
 
@@ -137,7 +137,7 @@ flowchart LR
 
 ### v0.5.0：文档解析、切块与 Dense 索引
 
-范围：TXT/MD 解析清洗、稳定切块、OpenAI Embedding Provider、Qdrant Dense Vector、增量索引和同步删除。
+范围：TXT/MD 解析清洗、稳定切块、DashScope `qwen3.7-text-embedding` Provider、Qdrant 1024 维 Dense Vector、真实 INDEX Worker、增量索引和跨 MySQL/Qdrant/文件的同步删除。
 
 退出条件：相同文件与相同索引配置不会重复向量化；变更文件只重建自身数据；删除后按 document_id 无残留；Provider 可用测试替身离线测试。
 
@@ -212,13 +212,13 @@ flowchart LR
 每个版本严格执行以下闭环：
 
 1. Codex 先给出该版本的设计决策、允许修改的文件范围、接口契约和验收测试。
-2. 用户将这一份单版本指令转交给 Reasonix/DeepSeek。
-3. Reasonix 只实现当前版本，不提前加入下一版本功能，也不自行更换架构；同时负责运行全部检查、自动测试、真实联调和自我代码审查。
-4. Reasonix 提交实际命令、原始结果、真实联调状态、自审发现与 Git 状态等可核验证据。
-5. Codex 不重复执行测试或常规逐行审查，只根据冻结契约和验收证据判断是否通过；不合格时给出行为级修正要求，由 Reasonix 定位、修改、重测和再次自审。
+2. 用户将这一份单版本指令转交给当前执行代理（目前为 ZCode + DeepSeek）。
+3. 执行代理只实现当前版本，不提前加入下一版本功能，也不自行更换架构；同时负责运行全部检查、自动测试、真实联调和自我代码审查。
+4. 执行代理提交实际命令、原始结果、真实联调状态、自审发现与 Git 状态等可核验证据。
+5. Codex 不重复执行测试或常规逐行审查，只根据冻结契约和验收证据判断是否通过；不合格时给出行为级修正要求，由执行代理定位、修改、重测和再次自审。
 6. 通过后更新变更记录、AI 辅助开发记录，并创建一个可回退的 Git 提交/标签。
 
-Reasonix 不能独立决定以下事项：数据库主键和关联方式、API 路径、状态机、跨存储一致性、SSE 事件格式、检索融合算法、Prompt 安全规则、阈值、依赖替换及跨版本重构。发现歧义时必须停止并回报。
+执行代理不能独立决定以下事项：数据库主键和关联方式、API 路径、状态机、跨存储一致性、SSE 事件格式、检索融合算法、Prompt 安全规则、阈值、依赖替换及跨版本重构。发现歧义时必须停止并回报。
 
 ## 7. 统一验收门槛
 
@@ -243,14 +243,14 @@ Reasonix 不能独立决定以下事项：数据库主键和关联方式、API �
 - 相关性门控阈值与空检索判定。
 - 发送给生成模型的最终证据条数和 token 预算。
 - 最近历史轮数与查询改写触发条件。
-- Qwen 主模型、辅助模型及 OpenAI Embedding 具体版本。
+- Qwen 主模型与辅助模型；Dense Embedding 已在 v0.5.0 冻结为 `qwen3.7-text-embedding` 1024 维。
 - Evidence Guard 验证器的触发条件和最大重试次数。
 
 每项结论必须记录测试集、对比指标、成本/延迟影响和最终选择理由。
 
 ## 9. 当前下一步
 
-`v0.4.0` 知识库元数据与异步任务闭环已通过验收。`v0.4.1` 补丁已通过 Codex 验收。下一步由 Codex 统一拆分 `v0.5` 系列（文档解析与 Dense 索引）的细分规划，尚未开始开发。
+`v0.4.1` 补丁已通过 Codex 验收。`v0.5.0` 已通过 Codex 验收。下一阶段为 `v0.6.0`（BM25 混合检索），尚未开始开发。
 
 1. [x] 数据库实体、索引、ER 关系及状态机。
 2. [x] REST API 和 SSE 事件契约。
@@ -271,3 +271,6 @@ Reasonix 不能独立决定以下事项：数据库主键和关联方式、API �
 17. [x] 新增仓库级 `AGENTS.md` 与中立的 `docs/instructions/IMPLEMENTATION_v0.4.1.md`，冻结执行代理交接及元数据校正范围。
 18. [x] 由 ZCode + DeepSeek 直接实现、测试、自审并报告 `v0.4.1`。
 19. [x] Codex 依据完整证据完成 `v0.4.1` 验收。
+20. [x] Codex 新增 `docs/instructions/IMPLEMENTATION_v0.5.0.md`，冻结完整 v0.5.0 范围与 DashScope Embedding 决策。
+21. [x] ZCode + DeepSeek 直接完成 `v0.5.0` 实现、自动测试、自审与真实 MySQL/Qdrant/DashScope 联调。
+22. [x] Codex 依据完整证据完成 `v0.5.0` 验收。

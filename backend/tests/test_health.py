@@ -21,16 +21,14 @@ REAL_READY_BODY = {
 
 def _ok_settings() -> Settings:
     return Settings(
-        app_version="0.4.1",
+        app_version="0.5.0",
         healthcheck_timeout_seconds=0.5,
         qwen_api_key="sk-qwen-abc",
         qwen_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         qwen_primary_model="qwen-max",
         qwen_aux_model="qwen-turbo",
-        openai_api_key="sk-openai-abc",
-        openai_base_url="https://api.openai.com/v1",
-        embedding_model="text-embedding-3-small",
-        embedding_dimensions=1536,
+        embedding_api_key="sk-dashscope-abc",
+        embedding_base_url="https://dashscope.test.invalid/api/v1",
     )
 
 
@@ -69,7 +67,7 @@ def test_live_returns_exact_contract(monkeypatch):
     with _client(monkeypatch) as client:
         res = client.get("/health/live")
     assert res.status_code == 200
-    assert res.json() == {"status": "ok", "service": "backend", "version": "0.4.1"}
+    assert res.json() == {"status": "ok", "service": "backend", "version": "0.5.0"}
 
 
 def test_ready_all_dependencies_up(monkeypatch):

@@ -39,11 +39,11 @@ async def check_llm_config(settings: Settings) -> None:
 
 async def check_embedding_config(settings: Settings) -> None:
     required = (
-        settings.openai_api_key,
-        settings.openai_base_url,
+        settings.embedding_api_key.get_secret_value(),
+        settings.embedding_base_url,
         settings.embedding_model,
     )
     if any(is_missing_or_placeholder(value) for value in required):
         raise ValueError("Embedding configuration is missing or still a placeholder")
-    if settings.embedding_dimensions is None:
-        raise ValueError("Embedding dimensions are not configured")
+    if settings.embedding_dimensions != 1024:
+        raise ValueError("Embedding dimensions are not configured for v0.5")

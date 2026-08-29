@@ -29,7 +29,7 @@ def test_defaults_match_contract(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     settings = Settings(_env_file=None)
     assert settings.app_name == "AI Customer Service"
-    assert settings.app_version == "0.4.1"
+    assert settings.app_version == "0.5.0"
     assert settings.healthcheck_timeout_seconds == 3.0
 
 
@@ -108,23 +108,16 @@ def test_secret_fields_are_hidden_in_repr():
     assert settings.mysql_password.get_secret_value() == "hunter2secret"
 
 
-def test_embedding_dimensions_defaults_to_none_when_empty(monkeypatch):
-    # env_ignore_empty=True：空值视为未提供
-    monkeypatch.delenv("EMBEDDING_DIMENSIONS", raising=False)
-    settings = Settings(_env_file=None, embedding_dimensions=None)
-    assert settings.embedding_dimensions is None
-
-
-def test_embedding_dimensions_accepts_positive_int():
-    settings = Settings(embedding_dimensions=1536)
-    assert settings.embedding_dimensions == 1536
-
-
-def test_embedding_dimensions_rejects_non_positive():
+def test_embedding_dimensions_and_model_are_frozen_for_v05():
+    # v0.5 冻结：维度必须 1024、模型必须 qwen3.7-text-embedding
+    assert Settings(_env_file=None).embedding_dimensions == 1024
+    assert Settings(_env_file=None).embedding_model == "qwen3.7-text-embedding"
+    with pytest.raises(ValidationError):
+        Settings(embedding_dimensions=1536)
     with pytest.raises(ValidationError):
         Settings(embedding_dimensions=0)
     with pytest.raises(ValidationError):
-        Settings(embedding_dimensions=-5)
+        Settings(embedding_model="text-embedding-3-small")
 
 
 def test_unknown_env_vars_are_ignored(monkeypatch):
@@ -132,4 +125,79 @@ def test_unknown_env_vars_are_ignored(monkeypatch):
     monkeypatch.setenv("MAX_QUESTION_LENGTH", "500")
     monkeypatch.setenv("RRF_K", "60")
     settings = Settings(_env_file=None)
-    assert settings.app_version == "0.4.1"
+    assert settings.app_version == "0.5.0"
+
+
+# ---- v0.5 embedding / chunking configuration ----
+
+def test_embedding_defaults_match_contract(monkeypatch):
+    for key in (
+        "EMBEDDING_API_KEY",
+        "EMBEDDING_BASE_URL",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_DIMENSIONS",
+        "EMBEDDING_BATCH_SIZE",
+        "EMBEDDING_TIMEOUT_SECONDS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.embedding_model == "qwen3.7-text-embedding"
+    assert settings.embedding_dimensions == 1024
+    assert settings.embedding_batch_size == 20
+    assert settings.embedding_timeout_seconds == 30.0
+    assert settings.embedding_api_key.get_secret_value() == ""
+
+
+def test_embedding_batch_size_is_limited_to_1_20():
+    with pytest.raises(ValidationError):
+        Settings(embedding_batch_size=0)
+    with pytest.raises(ValidationError):
+        Settings(embedding_batch_size=21)
+    assert Settings(embedding_batch_size=1).embedding_batch_size == 1
+    assert Settings(embedding_batch_size=20).embedding_batch_size == 20
+
+
+def test_chunk_relation_invariants():
+    # 0 <= overlap < target <= max 且 1 <= min <= target
+    with pytest.raises(ValidationError):
+        Settings(document_chunk_overlap_chars=500, document_chunk_target_chars=500)
+    with pytest.raises(ValidationError):
+        Settings(document_chunk_target_chars=800, document_chunk_max_chars=700)
+    with pytest.raises(ValidationError):
+        Settings(document_chunk_min_chars=600, document_chunk_target_chars=500)
+    with pytest.raises(ValidationError):
+        Settings(document_chunk_overlap_chars=-1)
+    ok = Settings(
+        document_chunk_overlap_chars=100,
+        document_chunk_target_chars=500,
+        document_chunk_max_chars=700,
+        document_chunk_min_chars=80,
+    )
+    assert ok.document_chunk_overlap_chars == 100
+
+
+def test_embedding_base_url_strips_trailing_slash_and_builds_endpoint():
+    settings = Settings(embedding_base_url="https://example.com/api/v1/")
+    assert settings.embedding_base_url == "https://example.com/api/v1"
+    assert settings.embedding_endpoint_url == (
+        "https://example.com/api/v1/services/embeddings/text-embedding/text-embedding"
+    )
+
+
+def test_embedding_base_url_rejects_non_http_scheme():
+    with pytest.raises(ValidationError):
+        Settings(embedding_base_url="ftp://example.com")
+
+
+def test_embedding_api_key_is_secret_str():
+    settings = Settings(embedding_api_key="sk-secret-123")
+    assert "sk-secret-123" not in str(settings)
+    assert settings.embedding_api_key.get_secret_value() == "sk-secret-123"
+
+
+def test_qdrant_operation_settings():
+    settings = Settings(qdrant_operation_timeout_seconds=45, qdrant_upsert_batch_size=32)
+    assert settings.qdrant_operation_timeout_seconds == 45.0
+    assert settings.qdrant_upsert_batch_size == 32
+    with pytest.raises(ValidationError):
+        Settings(qdrant_upsert_batch_size=0)

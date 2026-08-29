@@ -10,7 +10,9 @@ import uuid
 from datetime import datetime
 
 from app.db.models.document import Document
+from app.db.models.document_chunk import DocumentChunk
 from app.db.models.document_job import DocumentJob
+from app.db.models.index_version import IndexVersion
 from app.db.models.knowledge_base import KnowledgeBase
 from app.db.models.user import User, utc_now
 
@@ -59,6 +61,8 @@ class FakeSession:
         self.knowledge_bases: dict[str, KnowledgeBase] = {}
         self.documents: dict[str, Document] = {}
         self.jobs: dict[str, DocumentJob] = {}
+        self.index_versions: dict[str, IndexVersion] = {}
+        self.chunks: dict[str, DocumentChunk] = {}
         self.flush_error: BaseException | None = None
         self.committed = 0
         self.rolled_back = 0
@@ -104,6 +108,10 @@ class FakeSession:
             return self._documents(sql, params)
         if "FROM document_jobs" in sql:
             return self._document_jobs(sql, params)
+        if "FROM index_versions" in sql:
+            return self._index_versions(sql, params)
+        if "FROM document_chunks" in sql:
+            return self._document_chunks(sql, params)
         return FakeResult([])
 
     # ---- knowledge bases ----
@@ -289,7 +297,14 @@ class FakeSession:
 
     def _update(self, sql: str, params: dict) -> FakeResult:
         changed = 0
-        if params.get("status") == "CANCELLED":
+        if "UPDATE index_versions" in sql and params.get("status") == "ACTIVE":
+            # guarded activation：无其他 ACTIVE 时生效
+            version = self.index_versions.get(params.get("id_1"))
+            if version is not None and version.status != "ACTIVE":
+                version.status = "ACTIVE"
+                version.activated_at = params.get("activated_at")
+                changed = 1
+        elif params.get("status") == "CANCELLED":
             now = params.get("finished_at") or params.get("now")
             doc_id = params.get("document_id_1")
             for job in self.jobs.values():
@@ -326,6 +341,48 @@ class FakeSession:
                 return list(value)
         return []
 
+    # ---- index versions ----
+
+    def _index_versions(self, sql: str, params: dict) -> FakeResult:
+        if "config_hash = " in sql:
+            h = params.get("config_hash_1")
+            return FakeResult(
+                [v for v in self.index_versions.values() if v.config_hash == h]
+            )
+        if "status = " in sql:
+            status = params.get("status_1")
+            return FakeResult(
+                [v for v in self.index_versions.values() if v.status == status]
+            )
+        version = self.index_versions.get(params.get("id_1"))
+        return FakeResult([version] if version else [])
+
+    # ---- document chunks ----
+
+    def _document_chunks(self, sql: str, params: dict) -> FakeResult:
+        if sql.upper().startswith("DELETE FROM DOCUMENT_CHUNKS"):
+            doc_id = params.get("document_id_1")
+            removed = [
+                cid
+                for cid, c in self.chunks.items()
+                if c.document_id == doc_id
+            ]
+            for cid in removed:
+                del self.chunks[cid]
+            return FakeResult([], rowcount=len(removed))
+        if "count(*) AS count_1" in sql:
+            doc_id = params.get("document_id_1")
+            rows = [c for c in self.chunks.values() if c.document_id == doc_id]
+            return FakeResult([len(rows)])
+        doc_id = params.get("document_id_1")
+        rows = [
+            c
+            for c in self.chunks.values()
+            if c.document_id == doc_id
+        ]
+        rows.sort(key=lambda c: c.chunk_index)
+        return FakeResult(rows)
+
     # ---- lifecycle ----
 
     async def get(self, model, ident):
@@ -337,10 +394,17 @@ class FakeSession:
             return self.documents.get(ident)
         if model is DocumentJob:
             return self.jobs.get(ident)
+        if model is IndexVersion:
+            return self.index_versions.get(ident)
+        if model is DocumentChunk:
+            return self.chunks.get(ident)
         return None
 
     def add(self, obj) -> None:
         self.added.append(obj)
+
+    def add_all(self, objects: list) -> None:
+        self.added.extend(objects)
 
     async def flush(self) -> None:
         if self.flush_error is not None:
@@ -369,6 +433,10 @@ class FakeSession:
                 self.documents[obj.id] = obj
             elif isinstance(obj, DocumentJob):
                 self.jobs[obj.id] = obj
+            elif isinstance(obj, IndexVersion):
+                self.index_versions[obj.id] = obj
+            elif isinstance(obj, DocumentChunk):
+                self.chunks[obj.id] = obj
         self.added.clear()
 
     async def commit(self) -> None:

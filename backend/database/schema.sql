@@ -175,3 +175,26 @@ CREATE TABLE IF NOT EXISTS `document_jobs` (
   CONSTRAINT `ck_document_jobs_attempt_non_negative` CHECK (`attempt_count` >= 0),
   CONSTRAINT `ck_document_jobs_max_attempts_positive` CHECK (`max_attempts` > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `document_chunks` (
+  `id` CHAR(36) NOT NULL,
+  `document_id` CHAR(36) NOT NULL,
+  `index_version_id` CHAR(36) NOT NULL,
+  `chunk_index` INT UNSIGNED NOT NULL,
+  `heading` VARCHAR(500) NULL,
+  `page_start` INT UNSIGNED NULL,
+  `page_end` INT UNSIGNED NULL,
+  `content` MEDIUMTEXT NOT NULL,
+  `content_hash` CHAR(64) NOT NULL,
+  `char_count` INT UNSIGNED NOT NULL,
+  `token_count` INT UNSIGNED NULL,
+  `metadata_json` JSON NOT NULL,
+  `created_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_document_chunks_doc_version_index` (`document_id`, `index_version_id`, `chunk_index`),
+  KEY `ix_document_chunks_version_document` (`index_version_id`, `document_id`),
+  CONSTRAINT `fk_document_chunks_document` FOREIGN KEY (`document_id`) REFERENCES `documents` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_document_chunks_index_version` FOREIGN KEY (`index_version_id`) REFERENCES `index_versions` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `ck_document_chunks_index_non_negative` CHECK (`chunk_index` >= 0),
+  CONSTRAINT `ck_document_chunks_char_count_positive` CHECK (`char_count` > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

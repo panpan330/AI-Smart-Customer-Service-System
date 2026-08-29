@@ -6,6 +6,8 @@ asyncmy==0.2.14
 # asyncmy 连接 MySQL 8 默认认证插件 caching_sha2_password 所必需的运行时依赖
 cryptography==50.0.1
 qdrant-client==1.19.0
+# DashScope Embedding Provider 直接依赖 httpx.AsyncClient（v0.5 生产运行依赖）
+httpx==0.28.1
 alembic==1.19.1
 argon2-cffi==25.1.0
 PyJWT==2.13.0

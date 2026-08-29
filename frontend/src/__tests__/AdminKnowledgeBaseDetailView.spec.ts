@@ -176,7 +176,7 @@ describe('AdminKnowledgeBaseDetailView', () => {
     await wrapper.find('[data-test="file-input"]').trigger('change')
     await wrapper.find('[data-test="upload-submit"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-test="upload-ok"]').text()).toContain('等待索引')
+    expect(wrapper.find('[data-test="upload-ok"]').text()).toContain('等待后台索引完成')
   })
 
   it('shows retry and delete actions for failed documents', async () => {

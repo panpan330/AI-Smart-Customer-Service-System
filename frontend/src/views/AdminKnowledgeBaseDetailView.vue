@@ -240,7 +240,7 @@ onUnmounted(() => {
           store.uploadError.value
         }}</span>
         <span v-if="uploadSucceeded" class="ok" data-test="upload-ok">
-          已接收，文档处于“处理中/等待索引”状态。v0.4 尚无真实索引 Worker，未绑定索引任务保持等待，直到后续版本可用。
+          已接收，等待后台索引完成。可稍后刷新查看处理状态。
         </span>
       </template>
     </section>

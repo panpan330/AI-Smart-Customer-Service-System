@@ -24,20 +24,18 @@ Follow the current user message and the active version instruction under `docs/i
 - Backend: Python 3.12 + FastAPI + SQLAlchemy 2.x async + Alembic, running natively on Windows.
 - Business database: local Windows MySQL 8.
 - Vector database: Qdrant in an independent Docker container on the user's Ubuntu VM. Treat it as an external service; do not manage the VM/container unless the active instruction explicitly authorizes it.
-- Model APIs: Qwen for generation and an OpenAI-compatible Embedding provider, called only by the backend. Model versions are frozen only when the relevant implementation version begins.
+- Model APIs: Qwen for generation and Alibaba Cloud Model Studio (DashScope) for Dense Embedding, called only by the backend. The Dense model frozen for v0.5.0 is `qwen3.7-text-embedding` with 1024 dimensions through the DashScope native HTTP API.
 - Local document storage is beneath the configured dedicated storage root and is Git-ignored.
 - MySQL is the business source of truth. Qdrant is a rebuildable retrieval index.
 - The RAG core is implemented explicitly in backend modules. The frontend never calls model or vector APIs directly.
 
-## 4. Current baseline semantics
+## 4. Accepted baseline and capability boundary
 
-At the time this file was introduced, the accepted baseline is annotated tag `v0.4.0`, commit `4d9a9c8d7338f906391ce76db3bac2e41c67a04c`.
+Determine the current accepted release from the latest annotated version tag, Git history, `项目说明.md`, and `docs/DEVELOPMENT_ROADMAP.md`; do not treat a hard-coded historical hash in an instruction file as the latest release forever.
 
-The accepted product includes health checks, authentication, sessions/messages/feedback, multi-knowledge-base administration, safe TXT/MD upload, MySQL-persistent document jobs, lease/fence/retry mechanics, and real local-file deletion.
+The accepted `v0.4.1` baseline contains health checks, authentication, sessions/messages/feedback, multi-knowledge-base administration, safe TXT/MD upload, MySQL-persistent document jobs, lease/fence/retry mechanics, and real local-file deletion. It does not contain production indexing.
 
-It does not yet include a production INDEX handler, parsing/chunk persistence, Embedding calls, Qdrant writes, retrieval, RAG, or SSE answers. Ordinary uploaded documents remain `PROCESSING` with an unbound INDEX job until a later version implements real indexing. Never represent them as READY or vectorized.
-
-Always re-read Git history, `项目说明.md`, and `docs/DEVELOPMENT_ROADMAP.md`; do not assume this snapshot remains the latest release forever.
+The frozen `v0.5.0` scope adds TXT/Markdown parsing, deterministic chunk persistence, real DashScope Dense Embedding, Qdrant indexing, a production INDEX handler, and synchronized Qdrant/Chunk/file deletion. It still does not include BM25, retrieval APIs, RAG generation, SSE answers, PDF, OCR, or multimodal behavior. Only represent v0.5.0 capabilities as accepted after its implementation has passed Codex acceptance and the annotated release tag exists.
 
 ## 5. Normal execution protocol
 

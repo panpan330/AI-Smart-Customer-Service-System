@@ -1,6 +1,6 @@
-# AI Customer Service — Frontend (v0.4.1)
+# AI Customer Service — Frontend (v0.5.0)
 
-v0.4.1 为版本元数据对齐补丁：发布版本统一为 `0.4.1`；前端界面与交互保持 v0.4.0 不变。
+v0.5.0 前端：管理员知识库页面保持 v0.4 功能（列表/创建/编辑/归档、TXT/MD 上传、文档状态筛选/分页/刷新、失败重试与幂等删除）；上传成功文案更新为"已接收，等待后台索引完成"，真实索引由后端 Worker 异步完成（v0.5 已接入 DashScope Embedding 与 Qdrant Dense 索引），列表/详情可刷新看到 `ready`、`chunk_count` 与 `indexed_at`。
 
 v0.4.0 前端：Vue 3 + TypeScript + Vite，在 v0.1 状态页、v0.2 认证、v0.3 会话工作区之上新增管理员知识库页面：知识库列表/创建/编辑/归档、TXT/MD 上传、文档列表（状态筛选/分页/刷新）、失败重试与带确认的幂等删除。
 
@@ -46,7 +46,7 @@ npm run build       # vue-tsc --noEmit && vite build
 
 - auth store 中数据库返回的 `role` 是前端唯一判断来源；非 ADMIN 不显示管理入口，直接访问管理路径被重定向回工作区（提示不敏感）。后端 `403 FORBIDDEN` 仍是最终安全边界。
 - 上传使用 `FormData` 且**不手工设置 multipart Content-Type/boundary**；`accept=.txt,.md`；服务端验证为准。
-- 上传成功后显示"已接收，处于处理中/等待索引"提示，**不显示虚假百分比或 READY**；v0.4 正常上传会停留在"处理中/等待索引"直到 v0.5 真实索引 Worker 可用。
+- 上传成功后显示"已接收，等待后台索引完成"提示，**不显示虚假百分比或 READY**；文档由后端 Worker 异步解析、Embedding 并写入 Qdrant 后变为 `ready`（可手动刷新）。
 - 删除使用明确确认框（不展示路径）；DELETING 防重复操作；DELETED 不在默认列表。
 - 路由切换/用户切换/卸载取消旧请求；退出清空管理员页面数据（不串账号）。
 - 文件名、描述、关键词、错误文字一律 Vue 文本插值，不使用 `v-html`。

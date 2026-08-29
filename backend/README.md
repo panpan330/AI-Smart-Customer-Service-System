@@ -1,4 +1,6 @@
-# AI Customer Service — Backend (v0.4.0)
+# AI Customer Service — Backend (v0.4.1)
+
+v0.4.1 为执行代理交接与版本元数据校正补丁：当前发布版本统一为 `0.4.1`，并修正健康检查文档示例；业务行为与 v0.4.0 完全一致，未改动数据库、接口契约、依赖或 Worker 逻辑。
 
 v0.4.0 后端：在 v0.1 健康检查、v0.2 认证、v0.3 会话与反馈之上新增知识库元数据与异步任务闭环：`knowledge_bases`/`index_versions`/`documents`/`document_jobs` 四张表与第三个 Alembic 迁移、多知识库管理 REST API、TXT/MD 流式安全上传（内容嗅探 + SHA-256 + 原子移动）、文档查询/重试/幂等删除、MySQL 持久 Worker（租约/领取/退避/恢复/真实 DELETE handler）以及本地角色管理 CLI。
 
@@ -63,7 +65,7 @@ python -m app.workers.main                # 循环模式（Ctrl+C 退出）
 
 ## 接口
 
-健康检查（v0.1，版本 `0.4.0`）：`GET /health/live`、`GET /health/ready`（模型占位时 503 为预期，MySQL/Qdrant 为 up）。
+健康检查（v0.1，版本 `0.4.1`）：`GET /health/live`、`GET /health/ready`（模型占位时 503 为预期，MySQL/Qdrant 为 up）。
 
 认证（v0.2）：`POST /auth/register`、`POST /auth/login`、`GET /auth/me`。
 

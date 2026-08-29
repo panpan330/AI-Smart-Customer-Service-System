@@ -29,7 +29,7 @@ def test_defaults_match_contract(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     settings = Settings(_env_file=None)
     assert settings.app_name == "AI Customer Service"
-    assert settings.app_version == "0.4.0"
+    assert settings.app_version == "0.4.1"
     assert settings.healthcheck_timeout_seconds == 3.0
 
 
@@ -132,4 +132,4 @@ def test_unknown_env_vars_are_ignored(monkeypatch):
     monkeypatch.setenv("MAX_QUESTION_LENGTH", "500")
     monkeypatch.setenv("RRF_K", "60")
     settings = Settings(_env_file=None)
-    assert settings.app_version == "0.4.0"
+    assert settings.app_version == "0.4.1"

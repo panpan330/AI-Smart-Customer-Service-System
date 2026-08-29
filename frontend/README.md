@@ -1,4 +1,6 @@
-# AI Customer Service — Frontend (v0.4.0)
+# AI Customer Service — Frontend (v0.4.1)
+
+v0.4.1 为版本元数据对齐补丁：发布版本统一为 `0.4.1`；前端界面与交互保持 v0.4.0 不变。
 
 v0.4.0 前端：Vue 3 + TypeScript + Vite，在 v0.1 状态页、v0.2 认证、v0.3 会话工作区之上新增管理员知识库页面：知识库列表/创建/编辑/归档、TXT/MD 上传、文档列表（状态筛选/分页/刷新）、失败重试与带确认的幂等删除。
 

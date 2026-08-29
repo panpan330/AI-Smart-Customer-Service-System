@@ -228,8 +228,8 @@ describe('AdminKnowledgeBaseDetailView', () => {
 
   it('卸载时取消进行中的管理员请求', async () => {
     let resolveFetch!: (r: Response) => void
-    const fetchMock = vi.fn(
-      (_url: string, _init?: RequestInit) =>
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+      () =>
         new Promise<Response>((resolve) => {
           resolveFetch = resolve
         }),

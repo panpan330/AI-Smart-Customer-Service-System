@@ -104,6 +104,106 @@ class MessageNotFeedbackableError(AppError):
         )
 
 
+class ForbiddenError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "FORBIDDEN",
+            "无权访问该资源",
+            status_code=403,
+            retryable=False,
+        )
+
+
+class KnowledgeBaseNotFoundError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "KNOWLEDGE_BASE_NOT_FOUND",
+            "知识库不存在",
+            status_code=404,
+            retryable=False,
+        )
+
+
+class DocumentNotFoundError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "DOCUMENT_NOT_FOUND",
+            "文档不存在",
+            status_code=404,
+            retryable=False,
+        )
+
+
+class KnowledgeBaseAlreadyExistsError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "KNOWLEDGE_BASE_ALREADY_EXISTS",
+            "同名知识库已存在",
+            status_code=409,
+            retryable=False,
+        )
+
+
+class DuplicateDocumentError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "DUPLICATE_DOCUMENT",
+            "该知识库已存在相同内容的文档",
+            status_code=409,
+            retryable=False,
+        )
+
+
+class DocumentNotRetryableError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "DOCUMENT_NOT_RETRYABLE",
+            "该文档当前状态不可执行此操作",
+            status_code=409,
+            retryable=False,
+        )
+
+
+class InvalidResourceStateError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "INVALID_RESOURCE_STATE",
+            "资源当前状态不允许该操作",
+            status_code=409,
+            retryable=False,
+        )
+
+
+class FileTooLargeError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "FILE_TOO_LARGE",
+            "文件大小超过限制",
+            status_code=413,
+            retryable=False,
+        )
+
+
+class UnsupportedFileTypeError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "UNSUPPORTED_FILE_TYPE",
+            "不支持的文件类型",
+            status_code=415,
+            retryable=False,
+        )
+
+
+class StorageUnavailableError(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            "STORAGE_UNAVAILABLE",
+            "存储服务暂不可用",
+            status_code=503,
+            retryable=True,
+        )
+
+
 def _envelope(
     request_id: str,
     code: str,

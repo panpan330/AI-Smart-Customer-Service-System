@@ -8,7 +8,7 @@ default behavior). The project root is derived from this file's location, so
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "AI Customer Service"
-    app_version: str = "0.3.0"
+    app_version: str = "0.4.0"
     app_env: str = "development"
     log_level: str = "INFO"
     backend_host: str = "127.0.0.1"
@@ -71,6 +71,28 @@ class Settings(BaseSettings):
     jwt_audience: str = "ai-customer-service-web"
     jwt_clock_skew_seconds: int = Field(default=30, ge=0)
 
+    # Document storage (v0.4 knowledge base)
+    document_storage_root: str = "storage/documents"
+    max_upload_size_mb: int = Field(default=20, ge=1, le=100)
+
+    # Document job worker (v0.4)
+    document_job_max_attempts: int = Field(default=3, ge=1, le=10)
+    document_job_lease_seconds: int = Field(default=60, ge=10, le=3600)
+    document_job_retry_base_seconds: int = Field(default=5, gt=0)
+    document_job_retry_max_seconds: int = Field(default=300, gt=0)
+    document_job_poll_interval_seconds: float = Field(default=2.0, gt=0)
+    document_job_claim_limit: int = Field(default=5, ge=1, le=20)
+
+    @field_validator("document_job_retry_max_seconds")
+    @classmethod
+    def _retry_max_not_below_base(cls, value: int, info: ValidationInfo) -> int:
+        base = info.data.get("document_job_retry_base_seconds")
+        if base is not None and value < base:
+            raise ValueError(
+                "DOCUMENT_JOB_RETRY_MAX_SECONDS must be >= DOCUMENT_JOB_RETRY_BASE_SECONDS"
+            )
+        return value
+
     @field_validator("cors_origins")
     @classmethod
     def _validate_cors_origins(cls, value: str) -> str:
@@ -87,6 +109,18 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def document_storage_root_path(self) -> Path:
+        """Resolve the storage root relative to the project root.
+
+        Pure path computation only; no directory creation or IO here so
+        importing Settings never touches the filesystem.
+        """
+        path = Path(self.document_storage_root)
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        return path.resolve()
 
 
 @lru_cache

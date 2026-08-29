@@ -111,6 +111,18 @@ v0.3.0 已落地的补充细节：
 - 反馈 `PUT` 为完整替换：`rating` 必填仅 `like/dislike`，`comment` 为 0–1000 字符或 `null`（省略/`null` 清除原评论）；首次 `201`、更新 `200`，更新保留原 `id/created_at`；`DELETE` 幂等返回 `204`（无 body，仍带 `X-Request-ID`）。
 - 本版没有公开消息写接口；内部消息持久化（`ConversationService.append_message`）在事务内锁会话行并分配严格递增 `sequence_no`，供测试/联调与后续问答版本复用。
 
+v0.4.0 已落地的补充细节：
+
+- 权限：所有 `/api/v1/knowledge-bases**` 与 `/api/v1/documents**` 接口要求当前数据库用户为 `ADMIN + ACTIVE`，非管理员统一 `403 FORBIDDEN`，角色检查先于具体资源查询（不可用 404/409 差异探测管理员资源）。
+- 稳定错误码新增：`403 FORBIDDEN`、`404 KNOWLEDGE_BASE_NOT_FOUND`、`404 DOCUMENT_NOT_FOUND`、`409 KNOWLEDGE_BASE_ALREADY_EXISTS`（仅映射 `uk_knowledge_bases_name`）、`409 DUPLICATE_DOCUMENT`（仅映射 `uk_documents_kb_active_hash`）、`409 DOCUMENT_NOT_RETRYABLE`、`409 INVALID_RESOURCE_STATE`、`413 FILE_TOO_LARGE`、`415 UNSUPPORTED_FILE_TYPE`、`503 STORAGE_UNAVAILABLE`。
+- 知识库：`name` trim 1–150（数据库唯一比较沿用项目 collation，大小写不同但等价名称也冲突）、`description` 1–5000、`routing_keywords` ≤50 项按 casefold 去重保留首次原文与顺序；列表 `document_count` 排除 DELETED、`ready_document_count` 只统计 READY，计数为集合查询无 N+1；PATCH 至少一个字段且显式 `null` 拒绝；ARCHIVED 不删文档但禁止新上传。
+- 上传：multipart 单 `file` 字段；扩展名大小写不敏感仅 `.txt/.md`；`file_type` 输出不带点；64 KiB 固定分块读取（禁止整文件读入内存）；服务端确定性嗅探（PDF/ZIP/PNG/JPEG/GIF/PE/ELF 签名、任意 NUL、C0+DEL 控制字节全文占比 >5% 拒绝）；`storage_key` 为 `{kb_id}/{doc_id}/{doc_id}{ext}` 系统相对键，展示名绝不参与磁盘路径；成功 `202` 保持 D0 `document + job` 结构。
+- 重复内容：`SHA-256(原始字节)` 在知识库内所有非 DELETED 文档逻辑唯一；DELETING/DELETE_FAILED 仍冲突，进入 DELETED（生成列输出 NULL）后可重传。
+- 文档删除：PROCESSING/READY/FAILED → DELETING 并取消该文档 PENDING/RETRY_WAIT 的 INDEX job、建 DELETE job（`202`）；DELETING 返回同一活动 job（`202`）；DELETE_FAILED 需先 `/retry`（`409`）；DELETED `204` 无 body 带 `X-Request-ID`；对 RUNNING INDEX 不篡改 lease，Worker 完成阶段发现 DELETING 时任务置 CANCELLED，绝不把文档改回 READY。
+- 任务与 Worker：`document_jobs` 持久化 `PENDING/RUNNING/RETRY_WAIT/SUCCEEDED/FAILED/CANCELLED`；`FOR UPDATE SKIP LOCKED` 领取且 INDEX 必须绑定 `target_index_version_id`（v0.4 普通上传的未绑定 INDEX 保持 PENDING 不被领取）；fence token 防陈旧 Worker 覆盖；指数退避（base×2^(attempt-1) 封顶 + 小抖动）；过期租约恢复不增加 attempt_count、INDEX 遇到删除中/已删除文档直接 CANCELLED；DELETE handler 只删除精确文件（不存在视为成功）、非法 storage key 为 permanent 安全错误。
+- 内部消息：`documents.active_content_hash` 为 STORED 生成列（`CASE WHEN status <> 'DELETED' THEN content_hash ELSE NULL END`），应用不得手工赋值；详情 API 返回 `content_hash` 但不返回 storage_key/绝对路径/lease/正文。
+- 本版没有真实 INDEX handler、没有 Embedding/Qdrant 写入；"未真实索引"边界如实体现在 API 状态、运行指南与 UI（上传停留在 PROCESSING/等待索引）。
+
 ## 2. 权限与接口总览
 
 | 模块 | 方法 | 路径 | 权限 | 说明 |

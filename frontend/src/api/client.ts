@@ -1,10 +1,18 @@
 import { API_BASE_URL } from './health'
 import type {
+  DeleteDocumentResponse,
+  DocumentDetail,
+  DocumentListEnvelope,
   Feedback,
   FeedbackPayload,
+  KnowledgeBase,
+  KnowledgeBaseListEnvelope,
+  KnowledgeBasePayload,
   MessagePage,
+  RetryDocumentResponse,
   SessionDetail,
   SessionListEnvelope,
+  UploadResponse,
 } from '../types'
 
 export class ApiError extends Error {
@@ -20,7 +28,7 @@ export class ApiError extends Error {
 }
 
 interface ApiRequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
   token?: string | null
   signal?: AbortSignal
@@ -41,8 +49,11 @@ export async function apiRequest<T>(
   returnEnvelope = false,
 ): Promise<T> {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     'X-Request-ID': crypto.randomUUID(),
+  }
+  const isFormData = options.body instanceof FormData
+  if (!isFormData) {
+    headers['Content-Type'] = 'application/json'
   }
   if (options.token) {
     headers.Authorization = `Bearer ${options.token}`
@@ -50,7 +61,12 @@ export async function apiRequest<T>(
   const res = await fetch(`${API_BASE_URL}${path}`, {
     method: options.method ?? 'GET',
     headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    body:
+      options.body !== undefined
+        ? isFormData
+          ? (options.body as FormData)
+          : JSON.stringify(options.body)
+        : undefined,
     signal: options.signal,
   })
   // 204 无 body（如取消反馈）：直接返回
@@ -163,4 +179,128 @@ export async function deleteFeedback(
     method: 'DELETE',
     token,
   })
+}
+
+// ---- v0.4 admin / knowledge base API ----
+
+export async function listKnowledgeBases(
+  params: { page?: number; page_size?: number; status?: string },
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<KnowledgeBaseListEnvelope> {
+  const query = new URLSearchParams()
+  if (params.page !== undefined) query.set('page', String(params.page))
+  if (params.page_size !== undefined) query.set('page_size', String(params.page_size))
+  if (params.status !== undefined) query.set('status', params.status)
+  const qs = query.toString()
+  return apiRequest<KnowledgeBaseListEnvelope>(
+    `/api/v1/knowledge-bases${qs ? `?${qs}` : ''}`,
+    { token, signal },
+    true,
+  )
+}
+
+export async function createKnowledgeBase(
+  payload: { name: string; description: string; routing_keywords?: string[] },
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<KnowledgeBase> {
+  return apiRequest<KnowledgeBase>('/api/v1/knowledge-bases', {
+    method: 'POST',
+    body: payload,
+    token,
+    signal,
+  })
+}
+
+export async function getKnowledgeBase(
+  knowledgeBaseId: string,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<KnowledgeBase> {
+  return apiRequest<KnowledgeBase>(`/api/v1/knowledge-bases/${knowledgeBaseId}`, {
+    token,
+    signal,
+  })
+}
+
+export async function updateKnowledgeBase(
+  knowledgeBaseId: string,
+  payload: KnowledgeBasePayload,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<KnowledgeBase> {
+  return apiRequest<KnowledgeBase>(`/api/v1/knowledge-bases/${knowledgeBaseId}`, {
+    method: 'PATCH',
+    body: payload,
+    token,
+    signal,
+  })
+}
+
+export async function listDocuments(
+  knowledgeBaseId: string,
+  params: { page?: number; page_size?: number; status?: string },
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<DocumentListEnvelope> {
+  const query = new URLSearchParams()
+  if (params.page !== undefined) query.set('page', String(params.page))
+  if (params.page_size !== undefined) query.set('page_size', String(params.page_size))
+  if (params.status !== undefined) query.set('status', params.status)
+  const qs = query.toString()
+  return apiRequest<DocumentListEnvelope>(
+    `/api/v1/knowledge-bases/${knowledgeBaseId}/documents${qs ? `?${qs}` : ''}`,
+    { token, signal },
+    true,
+  )
+}
+
+export async function uploadDocument(
+  knowledgeBaseId: string,
+  file: File,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<UploadResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  return apiRequest<UploadResponse>(
+    `/api/v1/knowledge-bases/${knowledgeBaseId}/documents`,
+    { method: 'POST', body: form, token, signal },
+  )
+}
+
+export async function getDocument(
+  documentId: string,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<DocumentDetail> {
+  return apiRequest<DocumentDetail>(`/api/v1/documents/${documentId}`, {
+    token,
+    signal,
+  })
+}
+
+export async function retryDocument(
+  documentId: string,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<RetryDocumentResponse> {
+  return apiRequest<RetryDocumentResponse>(`/api/v1/documents/${documentId}/retry`, {
+    method: 'POST',
+    token,
+    signal,
+  })
+}
+
+export async function deleteDocument(
+  documentId: string,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<DeleteDocumentResponse | null> {
+  const result = await apiRequest<DeleteDocumentResponse | null>(
+    `/api/v1/documents/${documentId}`,
+    { method: 'DELETE', token, signal },
+  )
+  return result ?? null
 }

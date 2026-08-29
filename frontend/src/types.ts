@@ -123,3 +123,127 @@ export interface FeedbackPayload {
   rating: FeedbackRating
   comment: string | null
 }
+
+// ---- v0.4 admin / knowledge base types ----
+
+export interface ErrorSummary {
+  code: string
+  message: string
+}
+
+export interface KnowledgeBase {
+  id: string
+  name: string
+  description: string
+  routing_keywords: string[]
+  status: 'active' | 'archived'
+  document_count: number
+  ready_document_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface KnowledgeBasePayload {
+  name?: string
+  description?: string
+  routing_keywords?: string[]
+  status?: 'active' | 'archived'
+}
+
+export interface KnowledgeBasePage {
+  items: KnowledgeBase[]
+}
+
+export interface KnowledgeBaseListEnvelope {
+  data: KnowledgeBasePage
+  meta: PaginationMeta
+  request_id: string
+}
+
+export interface UploadDocument {
+  id: string
+  knowledge_base_id: string
+  name: string
+  file_type: string
+  file_size: number
+  status: string
+  failure_stage: string | null
+  error: ErrorSummary | null
+  created_at: string
+}
+
+export interface UploadJob {
+  id: string
+  operation: string
+  status: string
+}
+
+export interface UploadResponse {
+  document: UploadDocument
+  job: UploadJob
+}
+
+export interface DocumentListItem {
+  id: string
+  name: string
+  file_type: string
+  file_size: number
+  status: string
+  chunk_count: number
+  uploaded_at: string
+  indexed_at: string | null
+}
+
+export interface DocumentPage {
+  items: DocumentListItem[]
+}
+
+export interface DocumentListEnvelope {
+  data: DocumentPage
+  meta: PaginationMeta
+  request_id: string
+}
+
+export interface DocumentJobSummary {
+  id: string
+  operation: string
+  status: string
+  attempt_count: number
+  max_attempts: number
+  available_at: string
+  started_at: string | null
+  finished_at: string | null
+  last_error: ErrorSummary | null
+}
+
+export interface DocumentDetail {
+  id: string
+  knowledge_base_id: string
+  name: string
+  file_type: string
+  mime_type: string
+  file_size: number
+  content_hash: string
+  status: string
+  active_index_version: string | null
+  parser_version: string | null
+  chunk_count: number
+  failure_stage: string | null
+  error: ErrorSummary | null
+  indexed_at: string | null
+  deleted_at: string | null
+  created_at: string
+  updated_at: string
+  recent_job: DocumentJobSummary | null
+}
+
+export interface DeleteDocumentResponse {
+  document_id: string
+  status: string
+  job_id: string
+}
+
+export interface RetryDocumentResponse {
+  document: UploadDocument
+  job: UploadJob
+}

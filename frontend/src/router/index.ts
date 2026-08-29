@@ -26,6 +26,18 @@ export const router = createRouter({
       component: () => import('../views/SystemStatusView.vue'),
     },
     {
+      path: '/admin/knowledge-bases',
+      name: 'admin-knowledge-bases',
+      component: () => import('../views/AdminKnowledgeBasesView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
+    {
+      path: '/admin/knowledge-bases/:knowledge_base_id',
+      name: 'admin-knowledge-base-detail',
+      component: () => import('../views/AdminKnowledgeBaseDetailView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
+    {
       path: '/',
       name: 'workspace',
       component: () => import('../views/WorkspaceView.vue'),
@@ -47,6 +59,10 @@ router.beforeEach(async (to) => {
   await auth.initialize()
   if (to.meta.requiresAuth && !auth.isAuthenticated.value) {
     return { name: 'login', query: { redirect: to.fullPath } }
+  }
+  if (to.meta.requiresAdmin && auth.user.value?.role !== 'admin') {
+    // 非 ADMIN：重定向工作区（后端 403 仍是最终安全边界）
+    return { name: 'workspace' }
   }
   if (to.meta.guestOnly && auth.isAuthenticated.value) {
     return { name: 'workspace' }

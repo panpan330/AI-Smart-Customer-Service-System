@@ -82,4 +82,39 @@ describe('router guards', () => {
     await router.push('/no-such-page')
     expect(router.currentRoute.value.name).toBe('login')
   })
+
+  it('non-admin user is redirected away from admin routes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        jsonResponse(
+          String(url).includes('/auth/me')
+            ? { data: USER, request_id: 'x' }
+            : { data: tokenResponse(), request_id: 'x' },
+        ),
+      ),
+    )
+    const { router, auth } = await freshRouter()
+    await auth.login('alice@example.com', 'ExamplePass123!')
+    await router.push('/admin/knowledge-bases')
+    expect(router.currentRoute.value.name).toBe('workspace')
+  })
+
+  it('admin user can open admin knowledge bases route', async () => {
+    const adminUser = { ...USER, role: 'admin' }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        jsonResponse(
+          String(url).includes('/auth/me')
+            ? { data: adminUser, request_id: 'x' }
+            : { data: { ...tokenResponse(), user: adminUser }, request_id: 'x' },
+        ),
+      ),
+    )
+    const { router, auth } = await freshRouter()
+    await auth.login('alice@example.com', 'ExamplePass123!')
+    await router.push('/admin/knowledge-bases')
+    expect(router.currentRoute.value.name).toBe('admin-knowledge-bases')
+  })
 })

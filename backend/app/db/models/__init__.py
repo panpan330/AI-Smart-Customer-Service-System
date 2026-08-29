@@ -5,6 +5,24 @@ from app.db.models.chat_session import (
     ChatSession,
     ChatSessionStatus,
 )
+from app.db.models.document import (
+    Document,
+    DocumentFailureStage,
+    DocumentStatus,
+)
+from app.db.models.document_job import (
+    DocumentJob,
+    DocumentJobOperation,
+    DocumentJobStatus,
+)
+from app.db.models.index_version import (
+    IndexVersion,
+    IndexVersionStatus,
+)
+from app.db.models.knowledge_base import (
+    KnowledgeBase,
+    KnowledgeBaseStatus,
+)
 from app.db.models.message import (
     FinishReason,
     Message,
@@ -20,8 +38,18 @@ from app.db.models.user import User, UserRole, UserStatus, utc_now
 __all__ = [
     "ChatSession",
     "ChatSessionStatus",
+    "Document",
+    "DocumentFailureStage",
+    "DocumentJob",
+    "DocumentJobOperation",
+    "DocumentJobStatus",
+    "DocumentStatus",
     "FeedbackRating",
     "FinishReason",
+    "IndexVersion",
+    "IndexVersionStatus",
+    "KnowledgeBase",
+    "KnowledgeBaseStatus",
     "Message",
     "MessageFeedback",
     "MessageRole",

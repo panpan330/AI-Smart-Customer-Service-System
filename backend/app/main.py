@@ -8,8 +8,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routers.auth import router as auth_router
+from app.api.routers.documents import router as documents_router
 from app.api.routers.feedback import router as feedback_router
 from app.api.routers.health import router as health_router
+from app.api.routers.knowledge_bases import router as knowledge_bases_router
 from app.api.routers.sessions import router as sessions_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
@@ -57,6 +59,8 @@ def create_app() -> FastAPI:
     application.include_router(auth_router)
     application.include_router(sessions_router)
     application.include_router(feedback_router)
+    application.include_router(knowledge_bases_router)
+    application.include_router(documents_router)
     return application
 
 

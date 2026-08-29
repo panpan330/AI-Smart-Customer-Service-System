@@ -1,0 +1,391 @@
+"""In-memory fake session for v0.4 knowledge base / document / job tests.
+
+Implements just enough AsyncSession semantics (execute dispatch by compiled
+SQL shape, add/flush/commit/rollback/get) to drive the v0.4 repositories and
+services without a real database. Real locking/concurrency evidence comes from
+MySQL integration (section 14.3).
+"""
+
+import uuid
+from datetime import datetime
+
+from app.db.models.document import Document
+from app.db.models.document_job import DocumentJob
+from app.db.models.knowledge_base import KnowledgeBase
+from app.db.models.user import User, utc_now
+
+
+class FakeScalars:
+    def __init__(self, rows: list) -> None:
+        self._rows = rows
+
+    def all(self) -> list:
+        return self._rows
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+
+class FakeResult:
+    def __init__(self, rows: list, rowcount: int = 0) -> None:
+        self._rows = rows
+        self.rowcount = rowcount
+
+    def scalar_one_or_none(self):
+        return self._rows[0] if self._rows else None
+
+    def scalar_one(self):
+        return self._rows[0]
+
+    def scalar(self):
+        return self._rows[0] if self._rows else None
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+    def scalars(self) -> FakeScalars:
+        return FakeScalars(self._rows)
+
+    def all(self) -> list:
+        return self._rows
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+class FakeSession:
+    def __init__(self) -> None:
+        self.users: dict[str, User] = {}
+        self.knowledge_bases: dict[str, KnowledgeBase] = {}
+        self.documents: dict[str, Document] = {}
+        self.jobs: dict[str, DocumentJob] = {}
+        self.flush_error: BaseException | None = None
+        self.committed = 0
+        self.rolled_back = 0
+        self.added: list = []
+        self._last_flush_time: datetime | None = None
+
+    # ---- helpers ----
+
+    def _jobs_of(self, document_id: str) -> list[DocumentJob]:
+        return [j for j in self.jobs.values() if j.document_id == document_id]
+
+    # ---- execute dispatch ----
+
+    async def execute(self, statement, params: dict | None = None):
+        from sqlalchemy.dialects import mysql
+
+        compiled = statement.compile(dialect=mysql.dialect())
+        sql = str(compiled)
+        compiled_params = dict(compiled.params)
+        if params:
+            compiled_params.update(params)
+        params = compiled_params
+        upper = sql.strip().upper()
+
+        if upper.startswith("UPDATE"):
+            return self._update(sql, params)
+
+        if "FROM users" in sql:
+            for key, value in params.items():
+                if key.startswith("email"):
+                    return FakeResult(
+                        [u for u in self.users.values() if u.email == value]
+                    )
+                if key.startswith("phone"):
+                    return FakeResult(
+                        [u for u in self.users.values() if u.phone == value]
+                    )
+            return FakeResult([])
+
+        if "FROM knowledge_bases" in sql:
+            return self._knowledge_bases(sql, params)
+        if "FROM documents" in sql:
+            return self._documents(sql, params)
+        if "FROM document_jobs" in sql:
+            return self._document_jobs(sql, params)
+        return FakeResult([])
+
+    # ---- knowledge bases ----
+
+    def _knowledge_bases(self, sql: str, params: dict) -> FakeResult:
+        if "count(*) AS count_1" in sql:
+            status = params.get("status_1")
+            rows = [
+                kb
+                for kb in self.knowledge_bases.values()
+                if status is None or kb.status == status
+            ]
+            return FakeResult([len(rows)])
+        if "ORDER BY knowledge_bases.created_at DESC" in sql:
+            status = params.get("status_1")
+            rows = [
+                kb
+                for kb in self.knowledge_bases.values()
+                if status is None or kb.status == status
+            ]
+            rows.sort(key=lambda kb: (kb.created_at, kb.id), reverse=True)
+            # mysql dialect: LIMIT %s, %s → param_1=offset, param_2=limit
+            offset = params.get("param_1", 0) or 0
+            limit = params.get("param_2", 20) or 20
+            return FakeResult(rows[offset : offset + limit])
+        if "name = " in sql or "name =" in sql:
+            name = params.get("name_1")
+            return FakeResult(
+                [kb for kb in self.knowledge_bases.values() if kb.name == name]
+            )
+        kb = self.knowledge_bases.get(params.get("id_1"))
+        return FakeResult([kb] if kb else [])
+
+    # ---- documents ----
+
+    def _documents(self, sql: str, params: dict) -> FakeResult:
+        if "GROUP BY" in sql and "count(" in sql:
+            # counts_for: per knowledge base (total, ready)
+            ids = self._in_values(params)
+            from types import SimpleNamespace
+
+            rows = []
+            for kb_id in sorted(ids):
+                docs = [
+                    d
+                    for d in self.documents.values()
+                    if d.knowledge_base_id == kb_id and d.status != "DELETED"
+                ]
+                ready = sum(1 for d in docs if d.status == "READY")
+                if docs:
+                    rows.append(
+                        SimpleNamespace(
+                            knowledge_base_id=kb_id, total=len(docs), ready=ready
+                        )
+                    )
+            return FakeResult(rows)
+        if "count(*) AS total" in sql:
+            # count_documents: (total, ready) for one knowledge base
+            from types import SimpleNamespace
+
+            kb_id = params.get("knowledge_base_id_1")
+            docs = [
+                d
+                for d in self.documents.values()
+                if d.knowledge_base_id == kb_id and d.status != "DELETED"
+            ]
+            ready = sum(1 for d in docs if d.status == "READY")
+            return FakeResult([SimpleNamespace(total=len(docs), ready=ready)])
+        if "count(*) AS count_1" in sql:
+            kb_id = params.get("knowledge_base_id_1")
+            status = params.get("status_1")
+            docs = [d for d in self.documents.values() if d.knowledge_base_id == kb_id]
+            if status is not None:
+                docs = [d for d in docs if d.status == status]
+            else:
+                docs = [d for d in docs if d.status != "DELETED"]
+            return FakeResult([len(docs)])
+        if "ORDER BY documents.created_at DESC" in sql:
+            kb_id = params.get("knowledge_base_id_1")
+            status = params.get("status_1")
+            docs = [d for d in self.documents.values() if d.knowledge_base_id == kb_id]
+            if status is not None:
+                docs = [d for d in docs if d.status == status]
+            else:
+                docs = [d for d in docs if d.status != "DELETED"]
+            docs.sort(key=lambda d: (d.created_at, d.id), reverse=True)
+            offset = params.get("param_1", 0) or 0
+            limit = params.get("param_2", 20) or 20
+            return FakeResult(docs[offset : offset + limit])
+        if "WHERE documents.active_content_hash" in sql:
+            kb_id = params.get("knowledge_base_id_1")
+            h = params.get("active_content_hash_1")
+            return FakeResult(
+                [
+                    d
+                    for d in self.documents.values()
+                    if d.knowledge_base_id == kb_id and d.active_content_hash == h
+                ]
+            )
+        doc = self.documents.get(params.get("id_1"))
+        return FakeResult([doc] if doc else [])
+
+    # ---- document jobs ----
+
+    def _document_jobs(self, sql: str, params: dict) -> FakeResult:
+        if "FOR UPDATE SKIP LOCKED" in sql:
+            return self._claim(sql, params)
+        if "FOR UPDATE" in sql and "lease_expires_at <" in sql:
+            # recover: RUNNING + lease expired
+            now = params.get("lease_expires_at_1")
+            rows = [
+                j
+                for j in self.jobs.values()
+                if j.status == "RUNNING"
+                and j.lease_expires_at is not None
+                and j.lease_expires_at < now
+            ]
+            rows.sort(key=lambda j: j.lease_expires_at)
+            return FakeResult(rows)
+        if "LIMIT" in sql and params.get("document_id_1"):
+            doc_id = params.get("document_id_1")
+            descending = "DESC" in sql
+            rows = sorted(
+                self._jobs_of(doc_id),
+                key=lambda j: (j.created_at, j.id),
+                reverse=descending,
+            )
+            if "POSTCOMPILE" in sql:
+                # active_delete_job: operation 参数化 + status IN 列表
+                op = params.get("operation_1")
+                active_statuses = set(self._in_values(params) or [])
+                if op == "DELETE":
+                    rows = [
+                        j
+                        for j in rows
+                        if j.operation == "DELETE"
+                        and (not active_statuses or j.status in active_statuses)
+                    ]
+            elif "FAILED" in sql:
+                # last_failed_job
+                op = params.get("operation_1")
+                rows = [
+                    j
+                    for j in rows
+                    if j.operation == op and j.status == "FAILED"
+                ]
+            return FakeResult(rows[:1])
+        if "count(*) AS count_1" in sql:
+            doc_id = params.get("document_id_1")
+            operation = params.get("operation_1")
+            rows = [
+                j
+                for j in self._jobs_of(doc_id)
+                if j.operation == operation
+            ]
+            return FakeResult([len(rows)])
+        job = self.jobs.get(params.get("id_1"))
+        return FakeResult([job] if job else [])
+
+    def _claim(self, sql: str, params: dict) -> FakeResult:
+        now = params.get("available_at_1")
+        limit = params.get("param_1", 5)
+        operations = self._in_values(params)
+        rows = [
+            j
+            for j in self.jobs.values()
+            if j.status == "PENDING"
+            and j.available_at <= now
+            and (j.attempt_count or 0) < j.max_attempts
+            and j.operation in operations
+            and (j.operation != "INDEX" or j.target_index_version_id is not None)
+        ]
+        rows.sort(key=lambda j: (j.available_at, j.created_at, j.id))
+        claimed = rows[:limit]
+        for job in claimed:
+            job.status = "RUNNING"
+            job.attempt_count = (job.attempt_count or 0) + 1
+            if job.started_at is None:
+                job.started_at = now
+            job.lease_owner = params.get("lease_owner_1")
+            job.lease_expires_at = params.get("lease_expires_at_1")
+        return FakeResult(claimed)
+
+    def _update(self, sql: str, params: dict) -> FakeResult:
+        changed = 0
+        if params.get("status") == "CANCELLED":
+            now = params.get("finished_at") or params.get("now")
+            doc_id = params.get("document_id_1")
+            for job in self.jobs.values():
+                if job.document_id == doc_id and job.status in ("PENDING", "RETRY_WAIT"):
+                    job.status = "CANCELLED"
+                    job.finished_at = now
+                    job.lease_owner = None
+                    job.lease_expires_at = None
+                    changed += 1
+        elif "RETRY_WAIT" in sql and "PENDING" in sql:
+            now = params.get("now")
+            for job in self.jobs.values():
+                if job.status == "RETRY_WAIT" and job.available_at <= now:
+                    job.status = "PENDING"
+                    job.lease_owner = None
+                    job.lease_expires_at = None
+                    changed += 1
+        elif "lease_expires_at" in sql and "lease_owner" in sql:
+            # renew lease
+            job = self.jobs.get(params.get("id_1"))
+            if (
+                job is not None
+                and job.status == "RUNNING"
+                and job.lease_owner == params.get("lease_owner_1")
+            ):
+                job.lease_expires_at = params.get("lease_expires_at")
+                changed = 1
+        return FakeResult([changed], rowcount=changed)
+
+    @staticmethod
+    def _in_values(params: dict) -> list:
+        for value in params.values():
+            if isinstance(value, (list, tuple, set)):
+                return list(value)
+        return []
+
+    # ---- lifecycle ----
+
+    async def get(self, model, ident):
+        if model is User:
+            return self.users.get(ident)
+        if model is KnowledgeBase:
+            return self.knowledge_bases.get(ident)
+        if model is Document:
+            return self.documents.get(ident)
+        if model is DocumentJob:
+            return self.jobs.get(ident)
+        return None
+
+    def add(self, obj) -> None:
+        self.added.append(obj)
+
+    async def flush(self) -> None:
+        if self.flush_error is not None:
+            error = self.flush_error
+            self.flush_error = None
+            raise error
+        for obj in self.added:
+            if obj.id is None:
+                obj.id = str(uuid.uuid4())
+            now = utc_now()
+            # 保证单调递增的 created_at/updated_at（避免微秒碰撞破坏排序测试）
+            if self._last_flush_time is not None and now <= self._last_flush_time:
+                from datetime import timedelta
+
+                now = self._last_flush_time + timedelta(microseconds=1)
+            self._last_flush_time = now
+            if getattr(obj, "created_at", None) is None:
+                obj.created_at = now
+            if getattr(obj, "updated_at", None) is None:
+                obj.updated_at = now
+            if isinstance(obj, User):
+                self.users[obj.id] = obj
+            elif isinstance(obj, KnowledgeBase):
+                self.knowledge_bases[obj.id] = obj
+            elif isinstance(obj, Document):
+                self.documents[obj.id] = obj
+            elif isinstance(obj, DocumentJob):
+                self.jobs[obj.id] = obj
+        self.added.clear()
+
+    async def commit(self) -> None:
+        self.committed += 1
+
+    async def rollback(self) -> None:
+        self.rolled_back += 1
+
+
+def make_admin_user(user_id: str = "11111111-1111-1111-1111-111111111111") -> User:
+    return User(
+        id=user_id,
+        email=f"admin-{user_id[:8]}@example.com",
+        phone=None,
+        password_hash="hash",
+        role="ADMIN",
+        status="ACTIVE",
+        created_at=utc_now(),
+        updated_at=utc_now(),
+    )

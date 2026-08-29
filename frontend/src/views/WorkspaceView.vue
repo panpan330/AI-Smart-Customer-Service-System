@@ -3,12 +3,14 @@ import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useAuth } from '../stores/auth'
+import { useAdminStore } from '../stores/admin'
 import { useSessionStore } from '../stores/session'
 import type { ChatMessage, FeedbackRating } from '../types'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuth()
+const adminStore = useAdminStore()
 const store = useSessionStore()
 
 const showCreateForm = ref(false)
@@ -108,6 +110,7 @@ async function onLoadMore(): Promise<void> {
 
 function onLogout(): void {
   store.clear()
+  adminStore.clear() // 退出登录：取消进行中的管理员请求并清空数据，防止串账号
   auth.logout()
 }
 

@@ -20,6 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.providers.qwen import QwenProviderError
 from app.ai.rag.citations import CitationValidationError, collapse_whitespace
+from app.ai.rag.evidence_guard import (
+    GuardPlan,
+    VerificationResult,
+    build_guard_plan,
+    verify_answer,
+)
 from app.ai.rag.history import HistoryTurn
 from app.ai.rag.intent import classify_and_rewrite
 from app.ai.rag.orchestrator import (
@@ -446,6 +452,20 @@ class AnswerService:
 
         yield next_event("status", {"status": "generating"})
 
+        # ---- v1.4 Evidence Guard: rewrite candidates into a Guard plan ----
+        guard: GuardPlan | None = None
+        if self._settings.evidence_guard_enabled and outcome.answerable:
+            guard = build_guard_plan(
+                list(outcome.selection.selected),
+                query=retrieval_query,
+                budget_chars=self._settings.evidence_budget_chars,
+            )
+            if not guard.budget.fit:
+                # P1 key-rules cannot fit the budget: cannot answer safely.
+                async for event in self._fallback_events(run, next_event):
+                    yield event
+                return
+
         # 生成（无事务，逐句段校验后输出 + 轻量检查点）
         partial = ""
         outcome_holder: list[Any] = []
@@ -456,6 +476,7 @@ class AnswerService:
                 run_id=run_id,
                 outcome_holder=outcome_holder,
                 history=history,
+                guard=guard,
             ):
                 if isinstance(item, PingToken):
                     yield next_event("ping", {})
@@ -500,6 +521,75 @@ class AnswerService:
         generation = outcome_holder[0] if outcome_holder else None
         used_source_ids = generation.used_source_ids if generation else frozenset()
         final_content = partial
+
+        # ---- v1.4: high-risk verification (deterministic; no model call) ----
+        high_risk = (
+            guard is not None
+            and self._settings.guard_verify_enabled
+            and (
+                guard.observability.key_rule_count > 0
+                or guard.observability.conflict_count > 0
+            )
+        )
+        corrections = 0
+        verification: VerificationResult | None = None
+        if high_risk and final_content.strip():
+            assert guard is not None
+            verification = verify_answer(
+                final_content, guard, frozenset(used_source_ids)
+            )
+            # one directed correction for missing P1/conflict coverage
+            if (
+                verification.coverage_gaps
+                and corrections < self._settings.guard_verify_max_corrections
+                and self._aux_provider is not None
+            ):
+                corrected = await self._correct_coverage_gaps(
+                    final_content, guard, verification.coverage_gaps
+                )
+                if corrected is not None and corrected != final_content:
+                    final_content = corrected
+                    corrections += 1
+                    verification = verify_answer(
+                        corrected, guard, frozenset(used_source_ids)
+                    )
+            if verification is not None and not verification.ok:
+                # cannot send unverified content: no output -> fallback, else
+                # terminate as UNCOMPLETED (never append a full fallback).
+                if not partial.strip():
+                    async for event in self._fallback_events(run, next_event):
+                        yield event
+                else:
+                    await self._terminate_failed(
+                        run_id, partial, "VERIFICATION_FAILED",
+                        "回答验证未通过",
+                    )
+                    yield next_event(
+                        "error",
+                        self._error_event(
+                            request_id, run_id, "generating", True,
+                            "VERIFICATION_FAILED",
+                            "回答验证失败，已保留未完成状态", False,
+                        ),
+                    )
+                return
+            # (guard observability emitted after verification, below)
+
+        # Guard observability (corrections now known) — no Answer Plan
+        if guard is not None:
+            yield next_event(
+                "guard",
+                {
+                    "triggered": guard.observability.guard_triggered,
+                    "key_rule_count": guard.observability.key_rule_count,
+                    "conflict_count": guard.observability.conflict_count,
+                    "budget_trimmed_count": len(
+                        guard.observability.budget_trimmed_sources
+                    ),
+                    "budget_fit": guard.observability.budget_fit,
+                    "corrections": corrections,
+                },
+            )
 
         # 完成：同一事务写正文、引用、usage、COMPLETED
         completed = await self._complete_run(
@@ -680,6 +770,55 @@ class AnswerService:
             if user_message is not None:
                 user_message.intent_code = intent
                 await session.commit()
+
+    async def _correct_coverage_gaps(
+        self,
+        answer: str,
+        guard: GuardPlan,
+        gaps: tuple[int, ...],
+    ) -> str | None:
+        """One directed correction: ask the aux model to add a sentence that
+        covers the missed must-cover P1/conflict sources, citing only their S#.
+
+        Returns the corrected answer (appended sentence) or ``None`` when the
+        provider fails / returns nothing usable. Only ever called once per run
+        (the caller bounds it by ``guard_verify_max_corrections``); never logs
+        or persists the full answer body.
+        """
+        if self._aux_provider is None or not gaps:
+            return None
+        cards = [c for c in guard.cards if c.source_no in gaps]
+        if not cards:
+            return None
+        evidence_text = "\n\n".join(
+            f"[S{c.source_no}] {c.content}" for c in cards
+        )
+        prompt = (
+            "<task>\n请针对以下关键规则补一句话，直接书面话述，"
+            "引用对应的 [S#]。只输出该句，不要解释。\n</task>\n\n"
+            f"<missing_rules>\n{evidence_text}\n</missing_rules>\n"
+        )
+        try:
+            result = await self._aux_provider.complete(
+                [{"role": "user", "content": prompt}],
+                run_id="guard_correction",
+                max_output_tokens=self._settings.rewrite_max_output_tokens,
+                temperature=self._settings.rewrite_temperature,
+            )
+        except Exception:
+            return None
+        candidate = getattr(result, "content", None) or ""
+        sentence = (candidate or "").strip()
+        if not sentence:
+            return None
+        import re as _re
+
+        cited = {int(m) for m in _re.findall(r"\[S(\d+)\]", sentence)}
+        allowed = frozenset(c.source_no for c in guard.cards)
+        if not cited or not (cited & set(gaps)) or not (cited <= allowed):
+            # sentence must cite the missed sources and nothing unauthorized
+            return None
+        return f"{answer}\n{sentence}"
 
     async def _generate_and_persist_suggestions(
         self,

@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "AI Customer Service"
-    app_version: str = "1.3.0"
+    app_version: str = "1.4.0"
     app_env: str = "development"
     log_level: str = "INFO"
     backend_host: str = "127.0.0.1"
@@ -82,6 +82,12 @@ class Settings(BaseSettings):
     final_evidence_per_document: int = Field(default=3, ge=1, le=12)
     sse_heartbeat_seconds: float = Field(default=15.0, gt=0)
     rag_sentence_buffer_max_chars: int = Field(default=600, ge=100, le=2000)
+
+    # v1.4 Evidence Guard Pipeline
+    evidence_guard_enabled: bool = True
+    evidence_budget_chars: int = Field(default=6000, ge=500, le=50000)
+    guard_verify_enabled: bool = True
+    guard_verify_max_corrections: int = Field(default=1, ge=0, le=2)
     answer_run_stale_seconds: int = Field(default=180, gt=0)
 
     # Question limits (v0.7 effective)

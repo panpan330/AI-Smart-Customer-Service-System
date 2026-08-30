@@ -1,4 +1,4 @@
-"""Frozen RAG prompt (v0.8 §5.2): rag-system-v2.
+"""Frozen RAG prompt (v0.8 §5.2): rag-system-v3 (v1.4 adds Answer Plan / conflicts).
 
 The system prompt is the nine rules from `docs/AI架构设计.md` §9.1; the user
 prompt contains the current question, an optional conversation history block
@@ -9,11 +9,13 @@ evidence and history bodies are never logged or persisted.
 """
 
 import re
+from collections.abc import Sequence
 
 from app.ai.rag.evidence import SelectedEvidence
+from app.ai.rag.evidence_guard import EvidenceCard
 from app.ai.rag.history import HistoryTurn
 
-PROMPT_VERSION = "rag-system-v2"
+PROMPT_VERSION = "rag-system-v3"
 
 SYSTEM_PROMPT_V1 = """你是企业智能客服。你的任务是仅根据本次请求提供的“可信证据”回答用户。
 
@@ -58,11 +60,23 @@ def _neutralize_fake_citations(text: str) -> str:
     return _FAKE_CITATION.sub(lambda m: f"［S{m.group(1)}］", text)
 
 
-def _evidence_block(evidence: SelectedEvidence) -> str:
-    content = _sanitize(evidence.candidate.content)
+def _evidence_block(item: EvidenceCard | SelectedEvidence) -> str:
+    content = _sanitize(_content_of(item))
     content = _escape_boundaries(content)
     content = _neutralize_fake_citations(content)
-    return f"[S{evidence.source_no}]\n{content}"
+    return f"[S{_source_no_of(item)}]\n{content}"
+
+
+def _content_of(item: EvidenceCard | SelectedEvidence) -> str:
+    if isinstance(item, EvidenceCard):
+        return item.content
+    return item.candidate.content
+
+
+def _source_no_of(item: EvidenceCard | SelectedEvidence) -> int:
+    if isinstance(item, EvidenceCard):
+        return item.source_no
+    return item.source_no
 
 
 def _history_block(history: list[HistoryTurn], token_budget: int) -> str:
@@ -90,9 +104,12 @@ def _history_block(history: list[HistoryTurn], token_budget: int) -> str:
 
 def build_user_prompt(
     question: str,
-    evidence: list[SelectedEvidence],
+    evidence: Sequence[EvidenceCard | SelectedEvidence],
     history: list[HistoryTurn] | None = None,
     token_budget: int = 800,
+    *,
+    answer_plan: list[tuple[str, tuple[int, ...]]] | None = None,
+    conflicts: list[tuple[str, tuple[int, ...], tuple[str, ...]]] | None = None,
 ) -> str:
     """Build the frozen user prompt; question/evidence/history are data, not code."""
     safe_question = _escape_boundaries(_sanitize(question))
@@ -104,11 +121,48 @@ def build_user_prompt(
             f"{_history_block(history, token_budget)}\n"
             "</conversation_history>\n\n"
         )
+    plan_part = _render_answer_plan(answer_plan)
+    conflict_part = _render_conflicts(conflicts)
     return (
         f"<current_question>\n{safe_question}\n</current_question>\n\n"
         f"{history_part}"
         f"<trusted_evidence>\n{blocks}\n</trusted_evidence>\n\n"
+        f"{plan_part}{conflict_part}"
         "<output_requirements>\n"
-        "直接回答；每个句段至少一个 [S#]；不输出参考资料列表；不输出分析过程\n"
+        "直接回答；每个句段至少一个 [S#]；不输出参考资料列表；不输出分析过程；"
+        "关键规则、金额、时间、条件、例外必须保留并给出支持来源；"
+        "规则冲突时并列说明并写明各自适用条件，不得擅自选择一条\n"
         "</output_requirements>"
     )
+
+
+def _render_answer_plan(
+    answer_plan: list[tuple[str, tuple[int, ...]]] | None,
+) -> str:
+    if not answer_plan:
+        return ""
+    lines = []
+    for label, source_ids in answer_plan:
+        ids = " ".join(f"[S{i}]" for i in source_ids)
+        lines.append(f"- {label}（依据 {ids}）")
+    return (
+        "<answer_plan>\n必须覆盖以下要点：\n"
+        + "\n".join(lines)
+        + "\n</answer_plan>\n\n"
+    )
+
+
+def _render_conflicts(
+    conflicts: list[tuple[str, tuple[int, ...], tuple[str, ...]]] | None,
+) -> str:
+    if not conflicts:
+        return ""
+    blocks = []
+    for dimension, source_ids, applicable in conflicts:
+        ids = " ".join(f"[S{i}]" for i in source_ids)
+        conds = "；".join(applicable) or "（条件略）"
+        blocks.append(
+            f"- 维度「{dimension}」：{ids}（各自适用条件：{conds}）。"
+            "请并列说明并写明每条规则的适用条件，不要擅自选择。"
+        )
+    return "<rule_conflicts>\n" + "\n".join(blocks) + "\n</rule_conflicts>\n\n"

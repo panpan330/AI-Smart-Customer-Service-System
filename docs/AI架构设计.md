@@ -362,6 +362,10 @@ D0 校准起点：
 
 这是“大规模知识检索下的 LLM 执行保障”加分项的核心实现。
 
+> **实现状态（v1.4.0 已实现）**：确定性纯函数层位于 `backend/app/ai/rag/evidence_guard.py`，在 v0.7 Evidence Gate 之上工作——候选转 Evidence Card（按文档/标题分组、相邻高重叠去重、多子问题锚点覆盖）、P0–P4 优先级（P1 关键规则：禁止/必须/条件/例外/金额/时间/上限等信号；P2 直接事实；P3 背景；P4 会话历史；P0 系统安全/回答规则）、动态字符预算（固定顺序 P4 → P3 → 重复 P2，绝不动 P1；P1 无法容纳时安全兜底，不发送未验证内容）、跨文档冲突 Conflict Set 并列呈现并写明适用条件、Answer Plan 仅含必须覆盖要点与 Source ID（无思维链），注入 `rag-system-v3` Prompt。SSE 保持真实流式：每个高风险句段先通过引用证据支持校验才进入 `delta`（未被支持的句段绝不出现），`guard` 事件在生成并验证后发出、仅含 `triggered/key_rule_count/conflict_count/budget_trimmed_count/budget_fit/corrections`（**不暴露 Answer Plan**）；对 P1/Conflict Set 覆盖不足仅做一次定向修正（`corrections` 记录），验证失败时无输出则安全兜底、已有输出则以 `error` 终止并保留"回答未完成"状态（不追加完整兜底）。
+>
+> **效果验证（离线压力集替换评测，`backend/tests/test_evidence_guard_stress.py`）**：在固定长上下文压力集（关键规则埋藏、干扰条款、跨文档冲突、多规则覆盖）上对比 Guard 开/关——基线（无优先级，固定 top-K）会丢失低排名的 P1 规则，Guard 开将全部 P1 保留：关键规则覆盖 Guard 开 1.0、基线 <1.0；Guard 开无依据陈述率 0（引用均在保留证据内）、引用校验通过，且保留证据字符成本低于基线（背景被裁剪）。真实模型仅做代表性样例以证明链路（见 v1.4.0 真实联调）。
+
 ### 8.1 证据卡片
 
 每个融合候选转换成 Evidence Card：

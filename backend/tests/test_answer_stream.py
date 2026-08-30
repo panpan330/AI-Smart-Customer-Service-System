@@ -183,7 +183,7 @@ class TestNormalFlow:
         events = [e async for e in _events(service, run_id)]
         kinds = [e.event for e in events]
         assert kinds == [
-            "meta", "status", "route", "status", "delta", "delta",
+            "meta", "status", "route", "status", "delta", "delta", "guard",
             "sources", "suggestions", "usage", "done",
         ]
         assert events[0].data["run_id"] == run_id
@@ -196,6 +196,8 @@ class TestNormalFlow:
         assert events[2].data["knowledge_bases"][0]["name"] == "2222"
         assert events[3].data == {"status": "generating"}
         assert events[4].data["content"] == "型号 X100 的保修期为 24 个月[S1]。"
+        assert events[5].data["content"] == "延保一年收费 199 元[S1]。"
+        assert events[6].event == "guard"
         assert events[-1].data == {"status": "completed", "reason": "normal"}
         assert events[-2].data == {"tokens": 8, "quota_remaining": 99}
         # 事件 ID 严格递增
@@ -458,3 +460,37 @@ class TestHeartbeat:
         run = session.answer_runs[run_id]
         assert run.status == "COMPLETED"
         assert kinds.count("done") == 1
+
+
+class TestVerificationFailure:
+    async def test_unsupported_citation_never_turns_into_delta(self):
+        """任何未被证据支持的引用都必须被拦截，绝不能进入 delta。
+
+        The SentenceBuffer drops a sentence citing an unknown [S#] (never sends
+        it); the rest of the answer continues. No "partial answer + fallback"
+        corruption and no unauthorized citation reaches the client.
+        """
+        session = FakeSession()
+        _seed(session)
+        qwen = FakeQwen(deltas=["引用不存在的 [S9]。", "型号 X100 保修 24 个月[S1]。"])
+        service = _service(session, qwen=qwen, candidates=[
+            _candidate("c1", "型号 X100 的保修期为 24 个月。", dense_score=0.9),
+        ])
+        run_id = await _accept(session, service)
+        events = [e async for e in _events(service, run_id)]
+        kinds = [e.event for e in events]
+        # 无依据引用句段未进入 delta
+        assert all(
+            "引用不存在的" not in (e.data.get("content") or "")
+            for e in events if e.event == "delta"
+        )
+        # 剩余合法句段正常发出，run 正常完成，未追加完整兜底
+        assert any(
+            "保修 24 个月" in (e.data.get("content") or "")
+            for e in events if e.event == "delta"
+        )
+        assert "done" in kinds
+        done = next(e for e in events if e.event == "done")
+        assert done.data["status"] == "completed"
+        run = session.answer_runs[run_id]
+        assert run.status == "COMPLETED"

@@ -16,6 +16,7 @@ from typing import Any
 from app.ai.providers.qwen import QwenChatProvider, QwenStreamResult
 from app.ai.rag.citations import SentenceBuffer
 from app.ai.rag.evidence import EvidenceSelection, SelectedEvidence, select_evidence
+from app.ai.rag.evidence_guard import P2, EvidenceCard, GuardPlan
 from app.ai.rag.history import HistoryTurn
 from app.ai.rag.prompt import SYSTEM_PROMPT_V1, build_user_prompt
 from app.ai.rag.router import RouteDecision
@@ -173,6 +174,7 @@ class RAGOrchestrator:
         run_id: str,
         outcome_holder: list[GenerationOutcome],
         history: list[HistoryTurn] | None = None,
+        guard: GuardPlan | None = None,
     ) -> AsyncIterator[str | PingToken]:
         """Stream validated answer sentences; fill `outcome_holder[0]` at the end.
 
@@ -181,9 +183,20 @@ class RAGOrchestrator:
         yielded. Emits PingToken every `sse_heartbeat_seconds` while the
         upstream is silent.
         """
-        evidence_by_source = {
-            item.source_no: item for item in selection.selected
-        }
+        if guard is not None:
+            # Guard path: only the budget-retained cards are visible to the
+            # model and the citation checker; S# remain stable.
+            prompt_evidence: list[EvidenceCard] = list(guard.cards)
+            evidence_by_source = {
+                c.source_no: ev
+                for c in guard.cards
+                if (ev := evidence_of(selection, c.source_no)) is not None
+            }
+        else:
+            prompt_evidence = [_as_card(item) for item in selection.selected]
+            evidence_by_source = {
+                item.source_no: item for item in selection.selected
+            }
         buffer = SentenceBuffer(
             evidence_by_source,
             max_chars=self._settings.rag_sentence_buffer_max_chars,
@@ -194,9 +207,11 @@ class RAGOrchestrator:
                 "role": "user",
                 "content": build_user_prompt(
                     question,
-                    list(selection.selected),
+                    prompt_evidence,
                     history=history or [],
                     token_budget=self._settings.history_token_budget,
+                    answer_plan=_plan_points(guard) if guard else None,
+                    conflicts=_conflict_sets(guard) if guard else None,
                 ),
             },
         ]
@@ -238,3 +253,28 @@ def evidence_of(selection: EvidenceSelection, source_no: int) -> SelectedEvidenc
         if item.source_no == source_no:
             return item
     return None
+
+
+def _as_card(item: SelectedEvidence) -> EvidenceCard:
+    return EvidenceCard(
+        source_no=item.source_no,
+        chunk_id=item.candidate.chunk_id,
+        document_id=item.candidate.document_id,
+        document_name=item.candidate.document_name,
+        heading=item.candidate.heading,
+        content=item.candidate.content,
+        content_hash=item.candidate.content_hash,
+        priority=P2,
+        signal=None,
+    )
+
+
+def _plan_points(guard: GuardPlan) -> list[tuple[str, tuple[int, ...]]]:
+    return [(p.label, p.source_ids) for p in guard.answer_plan.points]
+
+
+def _conflict_sets(guard: GuardPlan) -> list[tuple[str, tuple[int, ...], tuple[str, ...]]]:
+    return [
+        (c.dimension, tuple(card.source_no for card in c.cards), c.applicable)
+        for c in guard.conflicts
+    ]

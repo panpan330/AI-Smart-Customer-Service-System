@@ -50,7 +50,7 @@ class SessionProvider:
 
 def _settings(**kw) -> Settings:
     base = dict(
-        app_version="1.3.0",
+        app_version="1.4.0",
         jwt_secret_key="s" * 40,
         argon2_time_cost=2,
         argon2_memory_cost_kib=1024,
@@ -236,7 +236,8 @@ class TestSseFlow:
         # 解析 SSE 帧
         events = _parse_sse(res.text)
         assert [e["event"] for e in events] == [
-            "meta", "status", "route", "status", "delta", "sources", "suggestions", "usage", "done",
+            "meta", "status", "route", "status", "delta",
+            "guard", "sources", "suggestions", "usage", "done",
         ]
         meta = events[0]
         assert meta["data"]["replayed"] is False

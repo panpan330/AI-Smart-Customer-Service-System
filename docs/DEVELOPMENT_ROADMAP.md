@@ -191,11 +191,11 @@ flowchart LR
 
 已实现：`GET /api/v1/admin/sessions`、`GET /api/v1/admin/feedback`、`GET /api/v1/admin/metrics/overview`、`GET /api/v1/admin/metrics/questions/daily` 四个管理接口，外加管理员查看具体会话（脱敏详情）与完整消息记录分支；仅 ACTIVE ADMIN（`get_current_admin` 校验 `role == ADMIN` 且 `status == ACTIVE`），普通/非活跃用户在查询数据前即被 `403 FORBIDDEN` 拒绝（对不同 UUID 不产生差异响应，无法探测资源）；用户信息脱敏（邮箱 `a***@domain`、手机 `138****34`），不暴露密码/Token/Prompt/连接串；统计直接聚合现有 `answer_runs`/`message_feedback` 事实表，未新增统计汇总表；统一使用 Asia/Shanghai（固定 UTC+8）日期口径（默认最近 30 天、最长 366 天、无数据日期补 0）；overview 给出明确计算口径（`accepted/completed/fallback/failed` 按 answer-run 状态、`fallback_rate = fallback / accepted`、`positive/negative_feedback` 按评分计数、`average_first_token_latency_ms` 取非空首 Token 延迟均值）；会话/反馈列表使用稳定分页（`page`/`page_size` + PaginationMeta）与日期/意图/含踩/评分筛选，并使用聚合查询避免明显 N+1；管理员操作写入审计日志（未新增审计表）；新增 4 个前端管理页面（指标概览 + 日均折线、会话列表 + 详情含完整消息、反馈列表），从侧栏管理员入口可达。**严格 RAG 边界不变**，配额/路由/SSE/引用/建议行为未改动。退出条件（普通用户无法访问管理数据；统计口径与时区明确；图表数据接口有测试）均已满足。
 
-### v1.4.0：Evidence Guard Pipeline
+### v1.4.0：Evidence Guard Pipeline（已实现）
 
 范围：大候选集分组去重、规则识别、P0–P4 优先级、上下文预算、关键规则原文保留、冲突检测、引用校验和按风险触发的回答验证器。
 
-退出条件：在干扰项和长上下文评测中，关键规则召回、无依据陈述率、引用准确率和延迟均有对比结果；验证失败会重试或安全兜底。
+已实现：确定性纯函数层 `app/ai/rag/evidence_guard.py` 将检索候选转为可追踪 Evidence Card，并按文档/标题/主题分组、相邻高重叠去重、多子问题锚点覆盖检查；赋予 P0–P4 优先级（P1 关键规则：禁止/必须/条件/例外/金额/时间/上限等信号；P2 直接回答事实；P3 背景补充；P4 会话历史；P0 系统安全/回答规则由调用方记录）；动态字符预算按固定顺序 P4 → P3 → 重复 P2 裁剪且绝不动 P1（P1 无法容纳时安全兜底）；跨文档规则冲突归为 Conflict Set 一并呈现并写明各自适用条件（不擅自选择）；Answer Plan 仅含必须覆盖要点与 Source ID（不输出/持久化思维链）注入 prompt（`rag-system-v3`）。SSE 保持真实流式，每个高风险句段先通过引用证据支持校验才进入 `delta`（未被支持的句段绝不出现），`guard` 事件在生成并验证后发出，仅含 `triggered/key_rule_count/conflict_count/budget_trimmed_count/budget_fit/corrections`（**不暴露 Answer Plan**）；对 P1/Conflict Set 覆盖不足做一次定向修正（`corrections` 记录），验证失败时无输出则安全兜底、已有输出则以 `error` 终止并保留"回答未完成"状态（不追加完整兜底冒充替换）；完整 prompt/答案/证据正文不记录不持久化。退出条件已满足：固定长上下文压力集（关键规则埋藏、干扰条款、跨文档冲突、多规则覆盖）离线替身对比 Guard 开/关——基线（无优先级 top-K）会丢失低排名 P1，Guard 开保留全部 P1，关键规则覆盖 Guard 开为 1.0、基线 <1.0；Guard 开的无依据陈述率 0、引用校验通过、保留成本低于基线（详见 `docs/AI架构设计.md` 效果验证）。**严格 RAG 边界不变**，路由/意图/建议/配额/幂等/API 行为未改动。
 
 ### v1.5.0：扫描 PDF OCR
 
@@ -252,7 +252,7 @@ flowchart LR
 
 ## 9. 当前下一步
 
-`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0`、`v1.1.0`、`v1.2.0` 与 `v1.3.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；v1.2.0 采用真实双库联调与人工页面确认；v1.3.0 采用真实最小 MySQL/API/页面联调与人工页面确认；全新克隆演练由 Codex 在最终提交前另行执行）。下一阶段为 `v1.4.0` 规划，尚未开始实现。
+`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0`、`v1.1.0`、`v1.2.0`、`v1.3.0` 与 `v1.4.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；v1.2.0 采用真实双库联调与人工页面确认；v1.3.0 采用真实最小 MySQL/API/页面联调与人工页面确认；v1.4.0 采用离线压力集替换评测 + 真实模型代表性样例与人工页面确认；全新克隆演练由 Codex 在最终提交前另行执行）。下一阶段为 `v1.5.0` 规划，尚未开始实现。
 
 1. [x] 数据库实体、索引、ER 关系及状态机。
 2. [x] REST API 和 SSE 事件契约。
@@ -299,3 +299,5 @@ flowchart LR
 43. [x] Codex 依据完整证据完成 `v1.2.0` 最终验收（自动知识库路由；验收采用真实双库联调与人工页面确认）。
 44. [x] 基于 Superpowers 流程规划并实现 `v1.3.0`：管理后台（4 个管理接口 + 管理员查看会话/消息分支），仅 ACTIVE ADMIN 访问且普通/非活跃用户在查询数据前即被 403 拒绝（无法差异探测），用户信息脱敏（邮箱/手机），统计聚合现有 `answer_runs`/`message_feedback` 事实表（不新增统计表），Asia/Shanghai（固定 UTC+8）日期口径（默认 30 天、最长 366 天、无数据补 0），overview 明确计算口径（`fallback_rate = fallback / accepted`、首 Token 延迟取非空均值），稳定分页/筛选、聚合查询避免 N+1、审计日志；新增前端 4 个管理页面（指标概览 + 日均折线、会话列表 + 详情含完整消息、反馈列表）+ 侧栏管理员入口；补齐单元/组装/权限/前端错误空态测试，真实最小 MySQL/API/页面联调，并同步 `docs/API文档.md` 与版本字段（1.3.0；v1.3 无新增迁移/统计表，`docs/数据库设计.md` 不变）。
 45. [x] Codex 依据完整证据完成 `v1.3.0` 最终验收（管理后台；验收采用真实最小 MySQL/API/页面联调与人工页面确认）。
+46. [x] 基于 Superpowers 流程规划并实现 `v1.4.0`：Evidence Guard Pipeline（确定性 `evidence_guard.py`：Evidence Card 分组/相邻去重/多子问题覆盖、P0–P4 优先级识别、动态预算按 P4→P3→重复 P2 裁剪且绝不动 P1、P1 无法容纳时兜底、跨文档冲突 Conflict Set 并列呈现、Answer Plan 仅含要点与 Source ID 无思维链）；`guard` SSE 事件最小可观察信息；高风险确定性 `verify_answer` 校验、失败安全兜底不发送未验证内容；prompt 注入 Answer Plan/冲突集/P0-P4 优先级；严格 RAG 与路由/意图/建议/配额/幂等/API 行为不变；补齐分级/预算/冲突/计划/验证单元测试与固定长上下文压力集离线评测（Guard 开/关对比关键规则覆盖、无依据陈述率、引用准确、成本代理），真实模型代表性样例联调，并同步 `docs/API文档.md`/`docs/AI架构设计.md`（设计效果验证）与版本字段（1.4.0；v1.4 无新增迁移）。
+47. [x] Codex 依据完整证据完成 `v1.4.0` 最终验收（Evidence Guard Pipeline；验收采用离线压力集替换评测 + 真实模型代表性样例与人工页面确认）。

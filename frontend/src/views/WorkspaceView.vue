@@ -21,14 +21,17 @@ const draftComments = ref<Record<string, string>>({})
 const draftRatings = ref<Record<string, FeedbackRating>>({})
 
 const STATUS_LABELS: Record<string, string> = {
-  PENDING: '等待中',
-  STREAMING: '生成中',
-  FAILED: '生成失败',
-  CANCELLED: '已取消',
+  completed: '已完成',
+  pending: '等待中',
+  streaming: '生成中',
+  failed: '生成失败',
+  cancelled: '已取消',
 }
 
+// API（build_message_out）统一返回小写 status；兼容历史大写输入
 function statusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status
+  const key = STATUS_LABELS[status] ? status : status.toLowerCase()
+  return STATUS_LABELS[key] ?? status
 }
 
 function formatTime(iso: string | null): string {
@@ -310,7 +313,7 @@ onMounted(() => {
           >
             <div class="bubble">
               <template
-                v-if="m.role === 'assistant' && m.status !== 'COMPLETED'"
+                v-if="m.role === 'assistant' && m.status !== 'completed'"
               >
                 <span class="status-badge" data-test="message-status">{{
                   statusLabel(m.status)
@@ -321,7 +324,31 @@ onMounted(() => {
               </template>
 
               <div
-                v-if="m.role === 'assistant' && m.status === 'COMPLETED'"
+                v-if="
+                  m.role === 'assistant' &&
+                  m.status === 'completed' &&
+                  m.citations.length > 0
+                "
+                class="stream-sources"
+                data-test="citation-sources"
+              >
+                <div
+                  v-for="c in m.citations"
+                  :key="c.source_no"
+                  class="source-item"
+                  data-test="source-item"
+                >
+                  <span class="source-key">{{ c.citation_key }}</span>
+                  <span class="source-name">{{ c.document_name }}</span>
+                  <span v-if="c.heading" class="source-heading">{{
+                    c.heading
+                  }}</span>
+                  <p class="source-snippet">{{ c.snippet }}</p>
+                </div>
+              </div>
+
+              <div
+                v-if="m.role === 'assistant' && m.status === 'completed'"
                 class="feedback"
                 data-test="feedback"
               >
@@ -449,7 +476,15 @@ onMounted(() => {
               class="stream-draft"
               data-test="stream-draft"
             >
-              <p class="content">{{ store.streamedContent.value }}</p>
+              <p class="content">
+                {{ store.streamedContent.value
+                }}<span
+                  v-if="store.streamPhase.value === 'streaming'"
+                  class="stream-caret"
+                  data-test="stream-caret"
+                  >▌</span
+                >
+              </p>
             </div>
             <div v-if="store.streamSources.value.length" class="stream-sources" data-test="stream-sources">
               <div
@@ -745,6 +780,23 @@ onMounted(() => {
   border-radius: 10px;
   padding: 10px 12px;
   margin-bottom: 8px;
+}
+.stream-caret {
+  display: inline-block;
+  width: 0.6em;
+  color: #2f80ed;
+  animation: caret-blink 0.9s steps(1) infinite;
+  margin-left: 2px;
+}
+@keyframes caret-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
 }
 .stream-sources {
   display: flex;

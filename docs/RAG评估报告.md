@@ -44,6 +44,19 @@
 
 样本为 1 个真实问题 + 1 个兜底问题 + 重放/并发边界，**不是**完整 60 条评测，**不宣称**准确率/MRR/幻觉指标。
 
+## 0.3 v0.9/v1.0 真实性能基线（已实测，最小样本）
+
+本节记录 v1.0.0 稳定版在**真实本地环境**（MySQL 8 / Qdrant / DashScope Embedding / Qwen Max）测得的性能基线。样本为 `backend/seed/` 三篇示例文档（约 2700 字、20 个 Chunk）+ 一次真实 Qwen 回答，用于建立可复现基线而非宣称绝对性能。指标定义见"8. 流式与性能指标"；延迟为一次性冷启动测量，P50/P95 需多次取样（见演练步骤）。
+
+| 环节 | 实测 | 说明 |
+| --- | --- | --- |
+| 文档入库（3 篇 seed） | **≈ 7.45 s** | 从 init 触发到 3 文档全部 `READY`（含解析、切块、DashScope Embedding、Qdrant 混合 upsert、Worker 终态提交） |
+| 完整回答（含检索+生成） | **≈ 5.8 s** | 真实 HTTP 流式：请求到 `done(completed)`（含检索双路召回 + Evidence Gate + Qwen Max 流式生成） |
+| 首个可见片段（TTFT） | **≈ 5.79 s** | 真实 HTTP 流式（uvicorn + httpx `iter_lines`）：请求发出到首个 `event: delta`；P50/P95 需多次取样 |
+| 检索（后端内部） | 含在完整回答内 | `retrieving`→`generating` 段约 1 s 量级，由 `usage` 与检索诊断字段记录 |
+
+> 说明：性能基线与 RAG 指标（precision/recall、引用准确率、幻觉率）不同，后者仍需完整评测集（第 3 节）执行；本表只记录工程可复现的端到端延迟。入库期间遇到 Qdrant 1.18.2"Data truncated"精度的既有问题已在 v1.0.0 修复（`retrieval_results` 三列 `DECIMAL(12,8)` → `DOUBLE`），消除每次检索的 MySQL 截断警告。
+
 ## 1. 评估目标
 
 本评估不只判断“回答读起来像不像对”，而是分别验证：

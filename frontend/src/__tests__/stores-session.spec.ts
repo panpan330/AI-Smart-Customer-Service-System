@@ -28,7 +28,7 @@ function message(id: string, sequence_no: number, role: 'user' | 'assistant'): C
     sequence_no,
     role,
     content: `内容-${sequence_no}`,
-    status: 'COMPLETED',
+    status: 'completed',
     intent: null,
     finish_reason: role === 'assistant' ? 'normal' : null,
     citations: [],
@@ -174,6 +174,47 @@ describe('useSessionStore', () => {
     expect(store.messages.value).toHaveLength(2)
     expect(store.hasMore.value).toBe(true)
     expect(store.nextAfterSequenceNo.value).toBe(2)
+  })
+
+  it('openSession clears leftover streaming state from a previous turn', async () => {
+    // 回归：回答完成后 streamPhase 停在 'done'，切换/重开会话时须清空，
+    // 否则最新回答会在历史下方重复显示且残留到其它会话。
+    stubFetch({
+      '/api/v1/sessions/s1/messages?after_sequence_no=0&limit=50': () =>
+        jsonResponse({
+          data: {
+            items: [message('m1', 1, 'user'), message('m2', 2, 'assistant')],
+            has_more: false,
+            next_after_sequence_no: 2,
+          },
+          request_id: 'r',
+        }),
+      '/api/v1/sessions/s1': () =>
+        jsonResponse({
+          data: {
+            id: 's1',
+            title: '会话一',
+            status: 'active',
+            message_count: 2,
+            last_message_at: '2026-08-29T02:40:01.000Z',
+            created_at: '2026-08-29T02:35:00.000Z',
+            updated_at: '2026-08-29T02:40:01.000Z',
+          },
+          request_id: 'r',
+        }),
+    })
+    // 模拟上一轮回答留下的流式状态
+    store.streamedContent.value = '残留内容'
+    store.streamSources.value = [{ source_no: 1, citation_key: 'S1', document_id: 'd', document_name: 'a.txt', snippet: 'x', heading: null, page_start: null, page_end: null }]
+    store.streamPhase.value = 'done'
+    store.answerError.value = '残留错误'
+
+    await store.openSession('s1')
+
+    expect(store.streamPhase.value).toBe('idle')
+    expect(store.streamedContent.value).toBe('')
+    expect(store.streamSources.value).toHaveLength(0)
+    expect(store.answerError.value).toBeNull()
   })
 
   it('openSession 404 clears the active session', async () => {
@@ -396,10 +437,11 @@ describe('sendQuestion', () => {
     store.activeSessionId.value = 's1'
     store.questionDraft.value = '保修期多久'
     await store.sendQuestion()
-    expect(store.streamedContent.value).toBe('保修 24 个月[S1]。延保 199 元[S1]。')
-    expect(store.streamSources.value).toHaveLength(1)
-    expect(store.streamSources.value[0].document_name).toBe('a.txt')
-    expect(store.streamPhase.value).toBe('done')
+    // 完成后 openSession 会清空流式临时状态（回答已落到历史列表），
+    // 避免最新回答在历史下方重复显示、或残留到其它会话。
+    expect(store.streamedContent.value).toBe('')
+    expect(store.streamSources.value).toHaveLength(0)
+    expect(store.streamPhase.value).toBe('idle')
     expect(store.sendingQuestion.value).toBe(false)
     expect(store.questionDraft.value).toBe('')
   })

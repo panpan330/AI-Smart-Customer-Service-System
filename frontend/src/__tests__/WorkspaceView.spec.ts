@@ -24,15 +24,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as unknown as Response
 }
 
-function message(id: string, sequence_no: number, role: 'user' | 'assistant', status = 'COMPLETED'): ChatMessage {
+function message(id: string, sequence_no: number, role: 'user' | 'assistant', status = 'completed'): ChatMessage {
   return {
     id,
     sequence_no,
     role,
-    content: status === 'COMPLETED' ? `内容-${sequence_no}` : '',
+    content: status === 'completed' ? `内容-${sequence_no}` : '',
     status,
     intent: null,
-    finish_reason: role === 'assistant' && status === 'COMPLETED' ? 'normal' : null,
+    finish_reason: role === 'assistant' && status === 'completed' ? 'normal' : null,
     citations: [],
     suggestions: [],
     feedback: null,
@@ -117,36 +117,67 @@ describe('WorkspaceView', () => {
     expect(wrapper.find('[data-test="send-question"]').exists()).toBe(true)
   })
 
-  it('sends a question and renders the streamed draft and sources', async () => {
-    const encoder = new TextEncoder()
+  it('renders completed assistant history content (not a status-only badge)', async () => {
+    // 回归：后端返回小写 status 'completed'，assistant 历史消息应显示正文而非仅状态牌
+    const m2 = message('m2', 2, 'assistant', 'completed')
+    m2.citations = [
+      {
+        source_no: 1,
+        citation_key: 'S1',
+        document_id: 'd',
+        document_name: 'warranty_policy.md',
+        snippet: 'X100 官方保修期为 24 个月',
+        heading: '保修与延保政策 > 官方保修期',
+        page_start: null,
+        page_end: null,
+      },
+    ]
     stubFetch({
-      '/answers/stream': () => ({
-        ok: true,
-        status: 200,
-        body: new ReadableStream({
-          start(controller) {
-            controller.enqueue(
-              encoder.encode(
-                'event: meta\nid: r:1\ndata: {"run_id":"r","replayed":false,"quota":null}\n\n' +
-                  'event: delta\nid: r:2\ndata: {"content":"保修 24 个月[S1]。"}\n\n' +
-                  'event: delta\nid: r:3\ndata: {"content":"延保 199 元[S1]。"}\n\n' +
-                  'event: sources\nid: r:4\ndata: {"items":[{"source_no":1,"citation_key":"S1","document_id":"d","document_name":"a.txt","snippet":"保修片段","heading":null,"page_start":null,"page_end":null}]}\n\n' +
-                  'event: done\nid: r:5\ndata: {"status":"completed","reason":"normal"}\n\n',
-              ),
-            )
-            controller.close()
+      '/api/v1/sessions/s1/messages?after_sequence_no=0&limit=50': () =>
+        jsonResponse({
+          data: {
+            items: [message('m1', 1, 'user'), m2],
+            has_more: false,
+            next_after_sequence_no: 2,
           },
+          request_id: 'r',
         }),
-      }) as unknown as Response,
     })
     mocks.params.session_id = 's1'
     const wrapper = mount(WorkspaceView)
     await flushPromises()
-    // 输入框可编辑且发送按钮存在；发送动作本身由 stores-session 测试覆盖，
-    // 这里直接驱动 store 验证 DOM 渲染流式草稿与来源
-    await wrapper.find('[data-test="question-input"]').setValue('保修期多久')
-    store.questionDraft.value = '保修期多久'
-    await store.sendQuestion()
+    // 正文可见，且不显示状态牌
+    expect(wrapper.text()).toContain('内容-2')
+    expect(wrapper.findAll('[data-test="message-status"]')).toHaveLength(0)
+    // 覆盖为带引用的 assistant 消息，验证历史区渲染引用来源
+    store.messages.value = [message('m1', 1, 'user'), m2]
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="source-item"]').length).toBeGreaterThan(0)
+    expect(wrapper.text()).toContain('warranty_policy.md')
+  })
+
+  it('renders the streamed draft, sources and caret while streaming', async () => {
+    // 分两阶段：先用 s1 打开会话（openSession 会清流式），
+    // 再注入流式中间态并 nextTick，验证流式面板 DOM（不依赖网络流时序）。
+    stubFetch()
+    mocks.params.session_id = 's1'
+    const wrapper = mount(WorkspaceView)
+    await flushPromises()
+    // 会话已打开，注入流式中间态（避免被 openSession 清空）
+    store.streamPhase.value = 'streaming'
+    store.streamedContent.value = '保修 24 个月[S1]。延保 199 元[S1]。'
+    store.streamSources.value = [
+      {
+        source_no: 1,
+        citation_key: 'S1',
+        document_id: 'd',
+        document_name: 'a.txt',
+        snippet: '保修片段',
+        heading: null,
+        page_start: null,
+        page_end: null,
+      },
+    ]
     await flushPromises()
     expect(wrapper.find('[data-test="stream-draft"]').text()).toContain(
       '保修 24 个月[S1]。延保 199 元[S1]。',
@@ -154,6 +185,8 @@ describe('WorkspaceView', () => {
     expect(wrapper.findAll('[data-test="source-item"]')).toHaveLength(1)
     expect(wrapper.text()).toContain('a.txt')
     expect(wrapper.text()).toContain('保修片段')
+    // 流式期间显示闪烁光标，明确"正在生成"
+    expect(wrapper.find('[data-test="stream-caret"]').exists()).toBe(true)
   })
 
   it('displays a safe error message when the answer fails', async () => {

@@ -94,6 +94,13 @@ export function useSessionStore() {
 
   async function openSession(id: string): Promise<void> {
     abortAnswer()
+    // 打开/切换会话时清空上一个会话的流式回答状态，避免：
+    // 1) 回答完成后 streamPhase 停在 'done'（≠'idle'）导致最新回答在历史下方重复显示；
+    // 2) 切换会话后残留上次回答（流式面板/引用在其它会话中仍可见）。
+    streamedContent.value = ''
+    streamSources.value = []
+    streamPhase.value = 'idle'
+    answerError.value = null
     messagesAbort?.abort()
     messagesAbort = new AbortController()
     activeSessionId.value = id

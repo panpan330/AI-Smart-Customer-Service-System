@@ -53,16 +53,16 @@ class RetrievalResultRow(Base):
         mysql.SMALLINT(unsigned=True), nullable=True
     )
     dense_score: Mapped[float | None] = mapped_column(
-        mysql.DECIMAL(12, 8), nullable=True
+        mysql.DOUBLE, nullable=True
     )
     bm25_rank: Mapped[int | None] = mapped_column(
         mysql.SMALLINT(unsigned=True), nullable=True
     )
     bm25_score: Mapped[float | None] = mapped_column(
-        mysql.DECIMAL(12, 8), nullable=True
+        mysql.DOUBLE, nullable=True
     )
     rrf_score: Mapped[float | None] = mapped_column(
-        mysql.DECIMAL(12, 8), nullable=True
+        mysql.DOUBLE, nullable=True
     )
     final_rank: Mapped[int] = mapped_column(
         mysql.SMALLINT(unsigned=True), nullable=False

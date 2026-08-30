@@ -28,6 +28,31 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: '已取消',
 }
 
+const INTENT_LABELS: Record<string, string> = {
+  product_consultation: '产品咨询',
+  after_sales: '售后问题',
+  chitchat: '闲聊',
+  complaint: '投诉',
+  unknown: '未识别',
+}
+
+function intentLabel(intent: string | null | undefined): string | null {
+  if (!intent) return null
+  return INTENT_LABELS[intent] ?? INTENT_LABELS.unknown
+}
+
+const questionInput = ref<HTMLTextAreaElement | null>(null)
+
+function onSuggestionClick(text: string): void {
+  if (!text) return
+  // 只填入输入框并聚焦，不自动发送（避免误扣配额/额外模型调用）
+  store.questionDraft.value = text
+  const input = questionInput.value
+  if (input) {
+    input.focus()
+  }
+}
+
 // API（build_message_out）统一返回小写 status；兼容历史大写输入
 function statusLabel(status: string): string {
   const key = STATUS_LABELS[status] ? status : status.toLowerCase()
@@ -323,6 +348,13 @@ onMounted(() => {
                 <p class="content">{{ m.content }}</p>
               </template>
 
+              <span
+                v-if="m.role === 'user' && intentLabel(m.intent)"
+                class="intent-tag"
+                data-test="message-intent"
+                >{{ intentLabel(m.intent) }}</span
+              >
+
               <div
                 v-if="
                   m.role === 'assistant' &&
@@ -345,6 +377,28 @@ onMounted(() => {
                   }}</span>
                   <p class="source-snippet">{{ c.snippet }}</p>
                 </div>
+              </div>
+
+              <div
+                v-if="
+                  m.role === 'assistant' &&
+                  m.status === 'completed' &&
+                  m.suggestions.length > 0
+                "
+                class="suggestions"
+                data-test="message-suggestions"
+              >
+                <span class="suggestions-label">你可以接着问：</span>
+                <button
+                  v-for="s in m.suggestions"
+                  :key="s"
+                  class="suggestion-chip"
+                  data-test="suggestion-chip"
+                  type="button"
+                  @click="onSuggestionClick(s)"
+                >
+                  {{ s }}
+                </button>
               </div>
 
               <div
@@ -471,6 +525,12 @@ onMounted(() => {
             class="stream-panel"
             data-test="stream-panel"
           >
+            <span
+              v-if="intentLabel(store.streamIntent.value)"
+              class="intent-tag"
+              data-test="stream-intent"
+              >{{ intentLabel(store.streamIntent.value) }}</span
+            >
             <div
               v-if="store.streamedContent.value"
               class="stream-draft"
@@ -499,6 +559,23 @@ onMounted(() => {
                 <p class="source-snippet">{{ c.snippet }}</p>
               </div>
             </div>
+            <div
+              v-if="store.streamSuggestions.value.length"
+              class="suggestions"
+              data-test="stream-suggestions"
+            >
+              <span class="suggestions-label">你可以接着问：</span>
+              <button
+                v-for="s in store.streamSuggestions.value"
+                :key="s"
+                class="suggestion-chip"
+                data-test="suggestion-chip"
+                type="button"
+                @click="onSuggestionClick(s)"
+              >
+                {{ s }}
+              </button>
+            </div>
             <div v-if="store.answerError.value" class="error" data-test="answer-error">
               {{ store.answerError.value }}
             </div>
@@ -519,6 +596,7 @@ onMounted(() => {
 
           <form class="question-bar" data-test="question-bar" @submit.prevent="onSendQuestion">
             <textarea
+              ref="questionInput"
               v-model="store.questionDraft.value"
               class="question-input"
               rows="2"
@@ -808,6 +886,38 @@ onMounted(() => {
   border-radius: 8px;
   padding: 8px 10px;
   font-size: 13px;
+}
+.intent-tag {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: #6b7280;
+  background: #f1f5f9;
+  border-radius: 999px;
+}
+.suggestions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.suggestions-label {
+  font-size: 12px;
+  color: #6b7280;
+}
+.suggestion-chip {
+  border: 1px solid #2563eb;
+  color: #2563eb;
+  background: #eff6ff;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.suggestion-chip:hover {
+  background: #dbeafe;
 }
 .source-key {
   font-weight: 600;

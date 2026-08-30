@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.answer_run import AnswerRun
 from app.db.models.message_citation import MessageCitation
+from app.db.models.message_suggestion import MessageSuggestion
 from app.db.models.retrieval_result import RetrievalResultRow
 
 _ACTIVE_STATUSES = ("ACCEPTED", "RETRIEVING", "GENERATING")
@@ -267,6 +268,43 @@ class AnswerRepository:
         grouped: dict[str, list[MessageCitation]] = {}
         for citation in result.scalars().all():
             grouped.setdefault(citation.assistant_message_id, []).append(citation)
+        return grouped
+
+    # ---- suggestions ----
+
+    async def insert_suggestions(
+        self,
+        suggestions: list[dict[str, Any]],
+    ) -> None:
+        """Persist follow-up suggestion rows (assistant_message_id, position, content)."""
+        for item in suggestions:
+            self._session.add(
+                MessageSuggestion(
+                    assistant_message_id=item["assistant_message_id"],
+                    position=item["position"],
+                    content=item["content"],
+                )
+            )
+        await self._session.flush()
+
+    async def suggestions_for_messages(
+        self, message_ids: list[str]
+    ) -> dict[str, list[MessageSuggestion]]:
+        """One query for all suggestion rows of the given assistant messages."""
+        if not message_ids:
+            return {}
+        stmt = (
+            select(MessageSuggestion)
+            .where(MessageSuggestion.assistant_message_id.in_(message_ids))
+            .order_by(
+                MessageSuggestion.assistant_message_id.asc(),
+                MessageSuggestion.position.asc(),
+            )
+        )
+        result = await self._session.execute(stmt)
+        grouped: dict[str, list[MessageSuggestion]] = {}
+        for suggestion in result.scalars().all():
+            grouped.setdefault(suggestion.assistant_message_id, []).append(suggestion)
         return grouped
 
     async def count_active_runs(self, session_id: str) -> int:

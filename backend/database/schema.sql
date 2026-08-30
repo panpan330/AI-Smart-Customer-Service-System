@@ -285,6 +285,18 @@ CREATE TABLE IF NOT EXISTS `message_citations` (
   CONSTRAINT `ck_message_citations_source_positive` CHECK (`source_no` > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS `message_suggestions` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `assistant_message_id` CHAR(36) NOT NULL,
+  `position` TINYINT UNSIGNED NOT NULL,
+  `content` VARCHAR(500) NOT NULL,
+  `created_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_message_suggestions_message_position` (`assistant_message_id`, `position`),
+  CONSTRAINT `fk_message_suggestions_message` FOREIGN KEY (`assistant_message_id`) REFERENCES `messages` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `ck_message_suggestions_position_range` CHECK (`position` BETWEEN 1 AND 3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS `daily_usage_counters` (
   `user_id` CHAR(36) NOT NULL,
   `usage_date` CHAR(10) NOT NULL,

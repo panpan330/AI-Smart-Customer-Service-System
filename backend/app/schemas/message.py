@@ -50,6 +50,7 @@ def build_message_out(
     created_at: datetime,
     feedback: FeedbackOut | None = None,
     citations: list[CitationOut] | None = None,
+    suggestions: list[str] | None = None,
 ) -> MessageOut:
     return MessageOut(
         id=id,
@@ -60,7 +61,7 @@ def build_message_out(
         intent=intent_code,
         finish_reason=finish_reason.lower() if finish_reason is not None else None,
         citations=citations or [],
-        suggestions=[],
+        suggestions=suggestions or [],
         feedback=feedback,
         created_at=created_at.replace(tzinfo=UTC),
     )

@@ -118,9 +118,9 @@ class ConversationService:
         assistant_ids = [m.id for m in page_rows if m.role == "ASSISTANT"]
         from app.repositories.answer_repository import AnswerRepository
 
-        citation_groups = await AnswerRepository(
-            self._session
-        ).citations_for_messages(assistant_ids)
+        answer_repo = AnswerRepository(self._session)
+        citation_groups = await answer_repo.citations_for_messages(assistant_ids)
+        suggestion_groups = await answer_repo.suggestions_for_messages(assistant_ids)
         items = [
             build_message_out(
                 id=m.id,
@@ -137,6 +137,9 @@ class ConversationService:
                     else None
                 ),
                 citations=_citation_outs(citation_groups.get(m.id, [])),
+                suggestions=[
+                    s.content for s in suggestion_groups.get(m.id, [])
+                ],
             )
             for m in page_rows
         ]

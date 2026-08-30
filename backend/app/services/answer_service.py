@@ -21,13 +21,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.ai.providers.qwen import QwenProviderError
 from app.ai.rag.citations import CitationValidationError, collapse_whitespace
 from app.ai.rag.history import HistoryTurn
+from app.ai.rag.intent import classify_and_rewrite
 from app.ai.rag.orchestrator import (
     PingToken,
     RAGOrchestrator,
     RetrievalOutcome,
 )
 from app.ai.rag.prompt import PROMPT_VERSION
-from app.ai.rag.query_rewriter import needs_rewrite, rewrite
+from app.ai.rag.query_rewriter import needs_rewrite
+from app.ai.rag.suggestion import generate_suggestions
 from app.core.config import Settings
 from app.core.errors import (
     IdempotencyKeyReusedError,
@@ -85,6 +87,7 @@ class ReplayData:
     content: str
     finish_reason: str
     citations: tuple[CitationOut, ...]
+    suggestions: tuple[str, ...]
     tokens: int | None
 
 
@@ -252,6 +255,13 @@ class AnswerService:
             _citation_out(c)
             for c in citations.get(run.assistant_message_id or "", [])
         )
+        suggestions = await repo.suggestions_for_messages(
+            [run.assistant_message_id] if run.assistant_message_id else []
+        )
+        suggestion_items = tuple(
+            s.content
+            for s in suggestions.get(run.assistant_message_id or "", [])
+        )
         tokens = None
         if run.input_tokens is not None or run.output_tokens is not None:
             tokens = (run.input_tokens or 0) + (run.output_tokens or 0)
@@ -259,6 +269,7 @@ class AnswerService:
             content=content,
             finish_reason="fallback" if run.status == "FALLBACK" else "normal",
             citations=items,
+            suggestions=suggestion_items,
             tokens=tokens,
         )
 
@@ -316,23 +327,31 @@ class AnswerService:
         routed = list(run.routed_knowledge_base_ids or [])
         kb_id = routed[0] if routed else None
 
-        # 读取最近完整已完成轮作为历史（严格按会话隔离），并尝试改写追问
+        # 读取最近完整已完成轮作为历史（严格按会话隔离），并做意图识别+改写预处理
         history = await self._load_history(run)
         retrieval_query = question
-        if (
-            self._settings.rewrite_enabled
-            and self._aux_provider is not None
-            and needs_rewrite(question)
-        ):
-            standalone = await rewrite(
+        if self._settings.intent_enabled and self._aux_provider is not None:
+            yield next_event(
+                "status", {"phase": "classifying", "message": "正在识别问题类型"}
+            )
+            pre = await classify_and_rewrite(
                 question,
                 history,
                 self._aux_provider.complete,
                 max_output_tokens=self._settings.rewrite_max_output_tokens,
                 temperature=self._settings.rewrite_temperature,
             )
-            if standalone and standalone != question:
-                retrieval_query = standalone
+            # 意图结果持久化到用户消息（失败时 classify_and_rewrite 已回退 unknown）
+            await self._persist_message_intent(run.id, pre.intent)
+            yield next_event("intent", {"intent": pre.intent})
+            rewritten = pre.rewritten_question
+            if (
+                self._settings.rewrite_enabled
+                and needs_rewrite(question)
+                and rewritten
+                and rewritten != question
+            ):
+                retrieval_query = rewritten
                 await self._persist_retrieval_query(run.id, retrieval_query)
 
         # 检索（无事务）
@@ -439,10 +458,33 @@ class AnswerService:
             "sources",
             {"items": [vars(item) for item in completed.citations]},
         )
-        yield next_event(
-            "suggestions",
-            {"items": [], "status": "skipped"},
-        )
+        # 追问建议：仅正常完成且引用了证据（有证据）时生成；失败返回空且不改变回答状态
+        suggestions: list[str] = []
+        suggestions_failed = False
+        if completed.citations and self._aux_provider is not None:
+            suggestions = await self._generate_and_persist_suggestions(
+                run_id, question, final_content, history
+            )
+            if not suggestions:
+                suggestions_failed = True
+        if suggestions:
+            yield next_event(
+                "suggestions",
+                {"status": "ready", "items": suggestions},
+            )
+        else:
+            if suggestions_failed:
+                yield next_event(
+                    "warning",
+                    {
+                        "code": "SUGGESTIONS_UNAVAILABLE",
+                        "message": "追问建议生成失败，已跳过",
+                    },
+                )
+            yield next_event(
+                "suggestions",
+                {"status": "skipped", "items": []},
+            )
         yield next_event(
             "usage",
             {
@@ -472,10 +514,16 @@ class AnswerService:
             "sources",
             {"items": [vars(item) for item in replay.citations]},
         )
-        yield next_event(
-            "suggestions",
-            {"items": [], "status": "skipped"},
-        )
+        if replay.suggestions:
+            yield next_event(
+                "suggestions",
+                {"status": "ready", "items": list(replay.suggestions)},
+            )
+        else:
+            yield next_event(
+                "suggestions",
+                {"status": "skipped", "items": []},
+            )
         yield next_event(
             "usage",
             {"tokens": replay.tokens, "quota_remaining": quota.remaining},
@@ -541,6 +589,61 @@ class AnswerService:
             if run is not None and run.status == "RETRIEVING":
                 run.retrieval_query = query
                 await session.commit()
+
+    async def _persist_message_intent(self, run_id: str, intent: str) -> None:
+        """Persist the detected intent into the run's user message. Best-effort:
+        a failed intent result already fell back to ``unknown``; this write is a
+        short transaction and never blocks the answer flow."""
+        async with self._factory() as session:
+            run = await AnswerRepository(session).get_run(run_id)
+            if run is None or not intent or run.user_message_id is None:
+                return
+            user_message = await session.get(Message, run.user_message_id)
+            if user_message is not None:
+                user_message.intent_code = intent
+                await session.commit()
+
+    async def _generate_and_persist_suggestions(
+        self,
+        run_id: str,
+        question: str,
+        answer: str,
+        history: list[HistoryTurn],
+    ) -> list[str]:
+        """Generate + persist 2-3 follow-up suggestions for a completed answer.
+
+        Writes into ``message_suggestions`` under the assistant message. When no
+        valid suggestions are produced (provider failure, invalid JSON, or fewer
+        than 2), the message is left unchanged and the primary answer status is
+        untouched. The caller treats the returned list as the SSE payload and
+        falls back to ``skipped`` when it is empty.
+        """
+        generated = await generate_suggestions(
+            question,
+            answer,
+            history,
+            self._aux_provider.complete,
+            max_output_tokens=self._settings.rewrite_max_output_tokens,
+            temperature=self._settings.rewrite_temperature,
+        )
+        if not generated:
+            return []
+        async with self._factory() as session:
+            run = await AnswerRepository(session).get_run(run_id)
+            if run is None or run.status != "COMPLETED" or run.assistant_message_id is None:
+                return []
+            await AnswerRepository(session).insert_suggestions(
+                [
+                    {
+                        "assistant_message_id": run.assistant_message_id,
+                        "position": position,
+                        "content": content,
+                    }
+                    for position, content in enumerate(generated, start=1)
+                ]
+            )
+            await session.commit()
+        return generated
 
     async def _quota_snapshot(self, user_id: str) -> Any:
         """Read the current daily quota snapshot (read-only, never consumes)."""

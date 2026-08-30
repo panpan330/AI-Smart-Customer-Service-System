@@ -44,6 +44,8 @@ const sendingQuestion = ref(false)
 const answerError = ref<string | null>(null)
 const streamedContent = ref('')
 const streamSources = ref<Citation[]>([])
+const streamIntent = ref<string | null>(null)
+const streamSuggestions = ref<string[]>([])
 const streamPhase = ref<'idle' | 'streaming' | 'done' | 'error'>('idle')
 const remainingQuota = ref<number | null>(null)
 const quotaLimit = ref<number | null>(null)
@@ -99,6 +101,8 @@ export function useSessionStore() {
     // 2) 切换会话后残留上次回答（流式面板/引用在其它会话中仍可见）。
     streamedContent.value = ''
     streamSources.value = []
+    streamIntent.value = null
+    streamSuggestions.value = []
     streamPhase.value = 'idle'
     answerError.value = null
     messagesAbort?.abort()
@@ -225,6 +229,16 @@ export function useSessionStore() {
       if (Array.isArray(data.items)) {
         streamSources.value = data.items
       }
+    } else if (event.event === 'intent') {
+      const data = event.data as { intent?: string }
+      if (typeof data.intent === 'string') {
+        streamIntent.value = data.intent
+      }
+    } else if (event.event === 'suggestions') {
+      const data = event.data as { items?: string[] }
+      if (Array.isArray(data.items)) {
+        streamSuggestions.value = data.items
+      }
     } else if (event.event === 'usage') {
       const data = event.data as { quota_remaining?: number | null }
       if (typeof data.quota_remaining === 'number') {
@@ -255,6 +269,8 @@ export function useSessionStore() {
     answerError.value = null
     streamedContent.value = ''
     streamSources.value = []
+    streamIntent.value = null
+    streamSuggestions.value = []
     streamPhase.value = 'streaming'
     answerAbort = new AbortController()
     const sessionId = activeSessionId.value
@@ -321,6 +337,8 @@ export function useSessionStore() {
     answerError.value = null
     streamedContent.value = ''
     streamSources.value = []
+    streamIntent.value = null
+    streamSuggestions.value = []
     streamPhase.value = 'idle'
     remainingQuota.value = null
     quotaLimit.value = null
@@ -352,6 +370,8 @@ export function useSessionStore() {
     answerError,
     streamedContent,
     streamSources,
+    streamIntent,
+    streamSuggestions,
     streamPhase,
     remainingQuota,
     quotaLimit,

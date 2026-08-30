@@ -189,6 +189,35 @@ describe('WorkspaceView', () => {
     expect(wrapper.find('[data-test="stream-caret"]').exists()).toBe(true)
   })
 
+  it('renders intent tag and suggestion chips; clicking a suggestion fills the draft without sending', async () => {
+    const userMsg = message('m1', 1, 'user')
+    userMsg.intent = 'after_sales'
+    const assistantMsg = message('m2', 2, 'assistant', 'completed')
+    assistantMsg.suggestions = ['延保多少钱一年？', '在哪里申请售后？']
+    stubFetch()
+    mocks.params.session_id = 's1'
+    const wrapper = mount(WorkspaceView)
+    await flushPromises()
+    store.messages.value = [userMsg, assistantMsg]
+    await flushPromises()
+    // 用户消息渲染意图标签
+    const intentTags = wrapper.findAll('[data-test="message-intent"]')
+    expect(intentTags.length).toBeGreaterThan(0)
+    expect(wrapper.find('[data-test="message-intent"]').text()).toBe('售后问题')
+    // 助手消息渲染建议 chips
+    const chips = wrapper.findAll('[data-test="suggestion-chip"]')
+    expect(chips.length).toBe(2)
+    expect(wrapper.text()).toContain('延保多少钱一年？')
+    expect(wrapper.text()).toContain('在哪里申请售后？')
+    // 点击建议：填入输入框且不自动发送
+    const sendSpy = vi.spyOn(store, 'sendQuestion')
+    await chips[0].trigger('click')
+    await flushPromises()
+    expect(store.questionDraft.value).toBe('延保多少钱一年？')
+    expect(sendSpy).not.toHaveBeenCalled()
+    sendSpy.mockRestore()
+  })
+
   it('displays a safe error message when the answer fails', async () => {
     stubFetch({
       '/answers/stream': () =>

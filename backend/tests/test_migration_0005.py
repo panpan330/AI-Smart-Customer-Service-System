@@ -18,7 +18,7 @@ def _scripts() -> ScriptDirectory:
 class TestMigration0005:
     def test_revision_chain(self):
         scripts = _scripts()
-        assert scripts.get_heads() == ["a2c4e8b6d0f1"]  # 0007 head
+        assert scripts.get_heads() == ["b3d5f4902c11"]  # 0008 head
         rev = scripts.get_revision("9f4a7c2d1b6e")
         assert rev.down_revision == "3f6c9d2e1a4b"
 
@@ -72,4 +72,4 @@ class TestMigration0005:
     def test_no_extra_migrations(self):
         scripts = _scripts()
         revisions = list(scripts.walk_revisions())
-        assert len(revisions) == 7  # 0001..0007
+        assert len(revisions) == 8  # 0001..0008

@@ -23,6 +23,15 @@ export interface AnswerSourceEvent {
   items: Citation[]
 }
 
+export interface AnswerIntentEvent {
+  intent: string
+}
+
+export interface AnswerSuggestionsEvent {
+  status: 'ready' | 'skipped'
+  items: string[]
+}
+
 export interface AnswerUsage {
   tokens: number | null
   quota_remaining: number | null

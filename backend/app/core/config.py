@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "AI Customer Service"
-    app_version: str = "1.0.0"
+    app_version: str = "1.1.0"
     app_env: str = "development"
     log_level: str = "INFO"
     backend_host: str = "127.0.0.1"
@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     rewrite_enabled: bool = True
     rewrite_max_output_tokens: int = Field(default=160, ge=1, le=1000)
     rewrite_temperature: float = Field(default=0.0, ge=0, le=1)
+
+    # Intent detection + follow-up rewrite (v1.1; a single extra QWEN_AUX_MODEL
+    # call per new question, sharing the rewrite token/temperature budget).
+    intent_enabled: bool = True
 
     # Daily question quota (v0.8, Asia/Shanghai boundary)
     daily_question_limit: int = Field(default=100, gt=0)

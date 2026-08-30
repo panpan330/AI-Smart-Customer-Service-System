@@ -446,6 +446,31 @@ describe('sendQuestion', () => {
     expect(store.questionDraft.value).toBe('')
   })
 
+  it('updates intent and suggestions state from SSE events', async () => {
+    stubFetch({
+      '/answers/stream': () =>
+        sseResponse(
+          'event: meta\nid: r:1\ndata: {"run_id":"r","replayed":false,"quota":null}\n\n' +
+            'event: intent\nid: r:2\ndata: {"intent":"after_sales"}\n\n' +
+            'event: delta\nid: r:3\ndata: {"content":"保修 24 个月[S1]。"}\n\n' +
+            'event: suggestions\nid: r:4\ndata: {"status":"ready","items":["延保多少钱一年？","在哪申请售后？"]}\n\n' +
+            'event: error\nid: r:5\ndata: {"request_id":"req","run_id":"r","phase":"generating","partial_answer_saved":false,"error":{"code":"E","message":"m","retryable":false}}\n\n',
+        ),
+      '/api/v1/sessions/s1': sessionDetail,
+      '/api/v1/sessions/s1/messages?after_sequence_no=0&limit=50': emptyMessages,
+    })
+    store.activeSessionId.value = 's1'
+    store.questionDraft.value = '保修期多久'
+    await store.sendQuestion()
+    // intent 与 suggestions 事件在不触发 openSession 清空的路径下被消费
+    expect(store.streamIntent.value).toBe('after_sales')
+    expect(store.streamSuggestions.value).toEqual([
+      '延保多少钱一年？',
+      '在哪申请售后？',
+    ])
+    expect(store.streamPhase.value).toBe('error')
+  })
+
   it('shows safe error message on stream error event', async () => {
     stubFetch({
       '/answers/stream': () =>

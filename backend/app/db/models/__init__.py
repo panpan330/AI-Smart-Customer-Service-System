@@ -40,6 +40,7 @@ from app.db.models.message_feedback import (
     FeedbackRating,
     MessageFeedback,
 )
+from app.db.models.message_suggestion import MessageSuggestion
 from app.db.models.retrieval_result import (
     RetrievalDecision,
     RetrievalResultRow,
@@ -69,6 +70,7 @@ __all__ = [
     "MessageCitation",
     "MessageFeedback",
     "MessageRole",
+    "MessageSuggestion",
     "MessageStatus",
     "RetrievalDecision",
     "RetrievalResultRow",

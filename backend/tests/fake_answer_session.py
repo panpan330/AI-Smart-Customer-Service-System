@@ -16,6 +16,7 @@ from app.db.models.knowledge_base import KnowledgeBase
 from app.db.models.message import Message
 from app.db.models.message_citation import MessageCitation
 from app.db.models.message_feedback import MessageFeedback
+from app.db.models.message_suggestion import MessageSuggestion
 from app.db.models.retrieval_result import RetrievalResultRow
 from app.db.models.user import User, utc_now
 from tests.fake_conversation_session import (
@@ -41,6 +42,7 @@ class FakeSession(BaseFakeSession):
         self.answer_runs: dict[str, AnswerRun] = {}
         self.retrieval_rows: list[RetrievalResultRow] = []
         self.citations: list[MessageCitation] = []
+        self.suggestions: list[MessageSuggestion] = []
         self.counters: dict[tuple[str, str], DailyUsageCounter] = {}
 
     # ---- execute dispatch (extended) ----
@@ -64,6 +66,8 @@ class FakeSession(BaseFakeSession):
             return self._answer_runs(sql, params)
         if "FROM MESSAGE_CITATIONS" in upper:
             return self._citations(params)
+        if "FROM MESSAGE_SUGGESTIONS" in upper:
+            return self._suggestions(params)
         if "FROM KNOWLEDGE_BASES" in upper and "EXISTS" in upper:
             return self._answerable_kbs()
         if upper.startswith("INSERT INTO DAILY_USAGE_COUNTERS"):
@@ -161,6 +165,16 @@ class FakeSession(BaseFakeSession):
         rows.sort(key=lambda c: (c.assistant_message_id, c.source_no))
         return FakeResult(rows)
 
+    def _suggestions(self, params: dict):
+
+        ids = self._in_values(params)
+        if not ids:
+            mid = params.get("assistant_message_id_1")
+            ids = [mid] if mid else []
+        rows = [s for s in self.suggestions if s.assistant_message_id in ids]
+        rows.sort(key=lambda s: (s.assistant_message_id, s.position))
+        return FakeResult(rows)
+
     def _answerable_kbs(self):
 
         rows = [
@@ -236,6 +250,8 @@ class FakeSession(BaseFakeSession):
                 self.retrieval_rows.append(obj)
             elif isinstance(obj, MessageCitation):
                 self.citations.append(obj)
+            elif isinstance(obj, MessageSuggestion):
+                self.suggestions.append(obj)
             elif isinstance(obj, ChatSession):
                 self.sessions[obj.id] = obj
             elif isinstance(obj, Message):

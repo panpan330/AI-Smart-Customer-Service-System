@@ -133,9 +133,9 @@ v0.5.0 已落地的补充细节：
 v0.7.0 已落地的补充细节：
 
 - 新增 `POST /api/v1/sessions/{session_id}/answers/stream`（POST SSE，需 Bearer Token 与 `Idempotency-Key: <UUID>`）。建流前保持既有 400/401/404/409/422 语义；多个可查询知识库（ACTIVE 且至少一个 READY 文档）时返回 `409 KNOWLEDGE_BASE_SELECTION_REQUIRED`，不暗选。
-- SSE 事件顺序：`meta(quota:{limit,used,remaining,reset_at}) → status:retrieving → status:generating → delta×N → sources → suggestions(skipped,[]) → usage(tokens,quota_remaining) → done(completed,normal)`；兜底为 `meta → status:retrieving → delta(固定兜底) → sources([]) → suggestions → usage(tokens=0,quota_remaining) → done(fallback,no_evidence)`；重放为 `meta(replayed=true) → delta → sources → suggestions → usage → done`（不检索、不调用模型）。建流后失败只发一个 `error` 事件后关闭。
+- SSE 事件顺序：`meta(quota:{limit,used,remaining,reset_at}) → status:retrieving → [status:classifying → intent] → status:generating → delta×N → sources → [warning?] → suggestions(ready:[...] 或 skipped,[]) → usage(tokens,quota_remaining) → done(completed,normal)`；意图识别启用时在检索后、生成前增加 `status:classifying`（正在识别问题类型）与 `intent`（识别结果，失败为 `unknown`）；兜底为 `meta → status:retrieving → [status:classifying → intent] → delta(固定兜底) → sources([]) → suggestions(skipped) → usage(tokens=0,quota_remaining) → done(fallback,no_evidence)`；重放为 `meta(replayed=true) → delta → sources → suggestions → usage → done`（不检索、不调用模型）。建流后失败只发一个 `error` 事件后关闭。
 - 幂等语义：同键同哈希的 `COMPLETED/FALLBACK` 返回重放；活跃返回 `409 REQUEST_IN_PROGRESS`（details 含 run_id）；`FAILED/CANCELLED` 返回 `409 IDEMPOTENT_REQUEST_TERMINAL`；同键不同哈希 `409 IDEMPOTENCY_KEY_REUSED`；另一键命中活跃运行 `409 SESSION_BUSY`。
-- 每日配额（v0.8）：每用户每日按 `Asia/Shanghai` 计数，上限 `DAILY_QUESTION_LIMIT`（默认 100）；超出返回 `429 DAILY_QUOTA_EXCEEDED`（details 含 limit/used）。`meta.quota` 为 `{limit,used,remaining,reset_at}`，`usage.quota_remaining` 为剩余值；幂等重放不扣减，已接受后的兜底/失败/断连仍计数。本轮会话携带最近 `HISTORY_MAX_TURNS` 轮完整已完成 USER+ASSISTANT 历史，并根据规则用 `QWEN_AUX_MODEL` 改写追问为独立可检索问题（失败安全回退原问题）。`suggestions` 仍固定 `skipped,[]`（无追问建议）。
+- 每日配额（v0.8）：每用户每日按 `Asia/Shanghai` 计数，上限 `DAILY_QUESTION_LIMIT`（默认 100）；超出返回 `429 DAILY_QUOTA_EXCEEDED`（details 含 limit/used）。`meta.quota` 为 `{limit,used,remaining,reset_at}`，`usage.quota_remaining` 为剩余值；幂等重放不扣减，已接受后的兜底/失败/断连仍计数。本轮会话携带最近 `HISTORY_MAX_TURNS` 轮完整已完成 USER+ASSISTANT 历史，并以**一次** `QWEN_AUX_MODEL` 调用同时完成意图识别与追问改写（失败安全回退 `unknown` 与原问题）。追问建议（v1.1）：仅正常完成且引用到证据后，用 `QWEN_AUX_MODEL` 追加一次调用生成 2–3 条可点击追问并持久化到 `message_suggestions`；生成失败发 `warning` 事件（不改回答成功状态）；检索无证据（固定兜底）、`FAILED`、`CANCELLED` 一律不生成（`suggestions` 为 `skipped,[]`）。历史/重放读回持久化建议。
 - 文本型 PDF（v0.9）：上传扩展名 `.txt/.md/.pdf`；`.pdf` 上传经 `%PDF-` 文件头校验（合法二进制跳过文本嗅探）。pypdf 解析阶段区分两种安全 `PARSE` 失败（`failure_stage=PARSE`，不暴露底层异常，不实现 OCR）：扫描型/无文本层 PDF 为 `error_code=PDF_NO_TEXT`；加密、损坏或无法读取的 PDF 为 `error_code=PDF_PARSE_FAILED`。两者均返回可读中文提示。
 - 幂等初始化（v0.9）：`python -m app.cli.init --admin-user-id <uuid>` 确保内置知识库 `客服知识库（示例）` 与 `backend/seed/` 三篇示例文档全部 READY。按 `content_hash` 幂等：READY 跳过、PROCESSING 复用等待、FAILED 复用重试；重复执行不新增知识库/文档/任务/向量，只处理与等待本次 seed 文档。
 
@@ -692,7 +692,7 @@ data: {"answer_run_id":"91c20696-8a65-4bc0-92f9-f63baf3b3813","text":"符合条�
 | --- | --- | --- |
 | `meta` | 恰好 1 次，首个事件 | 建立消息、运行 ID、配额和是否重放 |
 | `status` | 0–多次 | `classifying`、`routing`、`retrieving`、`generating`、`verifying`、`suggesting` |
-| `intent` | 0–1 次 | 意图识别结果，功能未启用时不发送 |
+| `intent` | 0–1 次 | 意图识别结果（`{intent}`），失败时为 `unknown`；功能未启用时不发送 |
 | `route` | 0–1 次 | 自动选择的知识库，路由功能未启用时可省略 |
 | `delta` | 1–多次 | 可见回答的增量文本，包括兜底文本 |
 | `sources` | 恰好 1 次 | 回答实际引用的来源；兜底时为空数组 |
@@ -715,7 +715,7 @@ data: {"phase":"classifying","message":"正在识别问题类型"}
 
 event: intent
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:3
-data: {"code":"after_sales","label":"售后问题","confidence":0.94}
+data: {"intent":"after_sales"}
 
 event: route
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:4

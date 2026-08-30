@@ -6,7 +6,7 @@ from alembic.script import ScriptDirectory
 
 _BACKEND = Path(__file__).resolve().parents[1]
 
-_HEAD = "a2c4e8b6d0f1"
+_HEAD = "b3d5f4902c11"
 
 
 def _scripts() -> ScriptDirectory:
@@ -22,7 +22,7 @@ class TestMigration0006:
         scripts = _scripts()
         assert scripts.get_heads() == [_HEAD]
         rev = scripts.get_revision(_HEAD)
-        assert rev.down_revision == "6f35b071cfd2d5aff0baf29f"  # 0006
+        assert rev.down_revision == "a2c4e8b6d0f1"  # 0007
 
     def test_creates_daily_usage_counters(self):
         source = (
@@ -52,4 +52,4 @@ class TestMigration0006:
     def test_no_extra_migrations(self):
         scripts = _scripts()
         revisions = list(scripts.walk_revisions())
-        assert len(revisions) == 7  # 0001..0007
+        assert len(revisions) == 8  # 0001..0008

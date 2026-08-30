@@ -3,3 +3,5 @@ pytest==9.1.1
 pytest-asyncio==1.4.0
 ruff==0.16.5
 mypy==2.3.1
+# 仅测试用：生成 PDF 样本（不进生产分发包）
+fpdf2==2.8.8

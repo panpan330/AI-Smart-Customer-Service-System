@@ -1,6 +1,7 @@
 """Parsed document data structures shared by TXT/Markdown parsers."""
 
 from dataclasses import dataclass
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -18,7 +19,7 @@ class Segment:
 
 @dataclass(frozen=True)
 class ParsedDocument:
-    source_type: str  # txt | markdown
+    source_type: Literal["txt", "markdown", "pdf"]  # txt | markdown | pdf
     parser_version: str
     segments: tuple[Segment, ...]
 

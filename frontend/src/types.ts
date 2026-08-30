@@ -203,6 +203,8 @@ export interface DocumentListItem {
   chunk_count: number
   uploaded_at: string
   indexed_at: string | null
+  failure_stage?: string | null
+  error?: ErrorSummary | null
 }
 
 export interface DocumentPage {

@@ -1,4 +1,6 @@
-# AI Customer Service — Backend (v0.8.0)
+# AI Customer Service — Backend (v0.9.0)
+
+v0.9.0 后端：在 v0.8 多轮/改写/配额之上新增文本型 PDF 支持（`.pdf` 上传经 `%PDF-` 文件头校验、pypdf 文本提取、复用既有切块/Embedding/Qdrant 混合索引链路；扫描型/无文本层 PDF 走安全 `PARSE` 失败 `error_code=PDF_NO_TEXT`，加密、损坏或无法读取的 PDF 走 `PDF_PARSE_FAILED`，均 `failure_stage=PARSE`，不暴露底层异常，不实现 OCR）、仓库内置示例知识文档（`backend/seed/` 三篇）与幂等初始化命令 `python -m app.cli.init --admin-user-id <uuid>`（按 content_hash 幂等：READY 跳过、PROCESSING 复用等待、FAILED 复用重试；重复执行不新增知识库/文档/任务/向量，只处理与等待本次 seed 文档）。文档列表新增 `failure_stage`/`error` 可空字段用于前端失败提示。
 
 v0.8.0 后端：在 v0.7 单轮核心 RAG 之上新增会话多轮上下文（最近 N 轮完整已完成 USER+ASSISTANT 对，严格按会话隔离，`rag-system-v2` Prompt 插入 `<conversation_history>`，历史只用于理解指代）、混合查询改写（规则判断 + `QWEN_AUX_MODEL` 单次非流式改写，失败/未配置安全回退原问题）、每用户每日可配置提问配额（`daily_usage_counters` 表，Asia/Shanghai 边界，`INSERT ... ON DUPLICATE KEY UPDATE` + `SELECT ... FOR UPDATE` 原子扣减，幂等重放不计数，已接受后兜底/失败/断连仍计数）、模型/检索有限重试（Qwen `stream_chat` 首 token 前指数退避 `QWEN_MAX_RETRIES` 次，检索 `RETRIEVAL_MAX_RETRIES` 次；改写不重试）、前端输入区展示剩余配额。`meta.quota` 与 `usage.quota_remaining` 由固定 null 填充为真实值；SSE 事件顺序、`delta.content`、引用、兜底与状态机保持兼容。
 

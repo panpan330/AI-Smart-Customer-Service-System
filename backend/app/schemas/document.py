@@ -1,5 +1,7 @@
 """Document and job response schemas (safe summaries; no path/lease/content)."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,6 +20,8 @@ class DocumentListOut(BaseModel):
     chunk_count: int
     uploaded_at: datetime
     indexed_at: datetime | None
+    failure_stage: str | None = None
+    error: ErrorSummary | None = None
 
 
 class ErrorSummary(BaseModel):
@@ -128,6 +132,8 @@ def build_document_list_out(doc: Document) -> DocumentListOut:
         chunk_count=doc.chunk_count,
         uploaded_at=_utc(doc.created_at) or datetime.now(UTC),
         indexed_at=_utc(doc.indexed_at),
+        failure_stage=doc.failure_stage,
+        error=_error_summary(doc),
     )
 
 

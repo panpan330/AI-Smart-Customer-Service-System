@@ -252,7 +252,7 @@ flowchart LR
 
 ## 9. 当前下一步
 
-`v0.5.0`、`v0.6.0`、`v0.7.0` 与 `v0.8.0` 均已通过 Codex 验收。下一阶段为 `v0.9.0` 规划，尚未开始实现。
+`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0` 与 `v0.9.0` 均已通过 Codex 验收。下一阶段为 `v1.0.0` 规划，尚未开始实现。
 
 1. [x] 数据库实体、索引、ER 关系及状态机。
 2. [x] REST API 和 SSE 事件契约。
@@ -285,3 +285,6 @@ flowchart LR
 29. [x] 基于 Superpowers 流程规划 `v0.8.0`：会话多轮、查询改写、每日配额与有限重试；设计经项目所有者确认并写入 `docs/superpowers/specs/` 与 `docs/superpowers/plans/`。
 30. [x] 实现 `v0.8.0`（多轮上下文、`rag-system-v2`、混合改写、`daily_usage_counters` 配额、模型/检索有限重试、前端配额展示），完成自动测试、自审与真实 MySQL/Qdrant/DashScope/Qwen 联调。
 31. [x] Codex 依据完整证据完成 `v0.8.0` 验收。
+32. [x] 基于 Superpowers 流程规划 `v0.9.0`：文本型 PDF、示例知识文档、幂等初始化与前端打磨；设计经项目所有者确认并写入 `docs/superpowers/specs/` 与 `docs/superpowers/plans/`。
+33. [x] 实现 `v0.9.0`（pypdf 文本提取、`%PDF-` 文件头校验、`PDF_NO_TEXT` 安全失败、`backend/seed/` 示例文档、`app.cli.init` 幂等初始化、前端上传/失败提示），完成自动测试、自审与真实 MySQL/Qdrant/DashScope/Qwen 联调。
+34. [x] Codex 依据完整证据完成 `v0.9.0` 验收。

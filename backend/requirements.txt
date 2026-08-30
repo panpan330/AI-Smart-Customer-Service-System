@@ -14,3 +14,5 @@ PyJWT==2.13.0
 email-validator==2.3.0
 phonenumbers==9.0.38
 python-multipart==0.0.21
+# PDF 文本提取（v0.9）；纯 Python，无系统依赖
+pypdf==6.16.2

@@ -223,11 +223,11 @@ onUnmounted(() => {
       <template v-else>
         <input
           type="file"
-          accept=".txt,.md"
+          accept=".txt,.md,.pdf"
           data-test="file-input"
           @change="onFileChange"
         />
-        <p class="hint-inline">支持 .txt / .md，最大 20 MiB；文本内容将被嗅探，二进制文件会被拒绝。</p>
+        <p class="hint-inline">支持 .txt / .md / 文本型 .pdf，最大 20 MiB；扫描型、加密或损坏的 PDF 会以失败状态提示，暂不解析。</p>
         <button
           class="btn primary"
           :disabled="!selectedFile || store.uploading.value"
@@ -295,6 +295,12 @@ onUnmounted(() => {
               <span :class="['status-chip', doc.status]">{{
                 STATUS_LABELS[doc.status.toUpperCase()] ?? doc.status
               }}</span>
+              <span
+                v-if="doc.status === 'failed' && doc.error?.message"
+                class="fail-hint"
+                data-test="doc-fail-hint"
+                >{{ doc.error.message }}</span
+              >
             </td>
             <td>{{ doc.chunk_count }}</td>
             <td>{{ formatTime(doc.uploaded_at) }}</td>
@@ -504,6 +510,12 @@ onUnmounted(() => {
   color: #64748b;
   font-size: 13px;
   margin: 6px 0;
+}
+.fail-hint {
+  display: block;
+  color: #b91c1c;
+  font-size: 12px;
+  margin-top: 4px;
 }
 .pager {
   display: flex;

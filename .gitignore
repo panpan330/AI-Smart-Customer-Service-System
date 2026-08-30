@@ -36,7 +36,7 @@ Thumbs.db
 # Runtime data
 logs/
 uploads/
-storage/
+/storage/
 mysql_data/
 qdrant_storage/
 

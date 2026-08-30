@@ -210,7 +210,7 @@ class TestUploadService:
         from app.core.errors import UnsupportedFileTypeError
 
         with pytest.raises(UnsupportedFileTypeError):
-            await self._upload(session, svc, kb.id, "scan.pdf", b"%PDF-1.4")
+            await self._upload(session, svc, kb.id, "scan.zip", b"PK\x03\x04")
 
     async def test_too_large_413(self, tmp_path):
         session = FakeSession()

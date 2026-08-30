@@ -24,10 +24,11 @@ from app.ai.parsing import (
     decode_document_bytes,
     normalize_text,
     parse_markdown,
+    parse_pdf,
     parse_txt,
 )
 
-SOURCE_TYPE_BY_EXTENSION = {".txt": "txt", ".md": "markdown"}
+SOURCE_TYPE_BY_EXTENSION = {".txt": "txt", ".md": "markdown", ".pdf": "pdf"}
 
 
 class ChunkPipelineError(Exception):
@@ -70,6 +71,9 @@ def parse_document_text(
     raw_bytes: bytes, source_type: str
 ) -> ParsedDocument:
     """Decode + normalize + structure parse; raises ChunkPipelineError(PARSE)."""
+    if source_type == "pdf":
+        # PDF 为二进制，不走文本 decode；pdf_parser 内部负责 PARSE 失败映射
+        return parse_pdf(raw_bytes)
     try:
         text = decode_document_bytes(raw_bytes)
     except ParseError as exc:

@@ -113,7 +113,7 @@ class DocumentService:
         if kb.status != "ACTIVE":
             raise InvalidResourceStateError()
         try:
-            received = await self._storage.receive(chunks, max_bytes)
+            received = await self._storage.receive(chunks, max_bytes, extension=extension)
         except StorageValidationError as exc:
             mapped = self._map_storage_error(exc)
             raise mapped from exc

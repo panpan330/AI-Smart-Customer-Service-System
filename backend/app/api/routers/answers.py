@@ -161,7 +161,22 @@ def _build_service(factory: Any, settings: Settings) -> AnswerService:
         max_output_tokens=settings.qwen_max_output_tokens,
         connect_timeout_seconds=settings.qwen_connect_timeout_seconds,
         read_timeout_seconds=settings.qwen_read_timeout_seconds,
+        max_retries=settings.qwen_max_retries,
+        retry_base_seconds=settings.qwen_retry_base_seconds,
+        retry_max_seconds=settings.qwen_retry_max_seconds,
     )
+    aux_provider = None
+    if settings.qwen_aux_model and settings.qwen_api_key.get_secret_value():
+        aux_provider = QwenChatProvider(
+            api_key=settings.qwen_api_key.get_secret_value(),
+            endpoint_url=settings.qwen_chat_completions_url,
+            model=settings.qwen_aux_model,
+            temperature=settings.rewrite_temperature,
+            max_output_tokens=settings.rewrite_max_output_tokens,
+            connect_timeout_seconds=settings.qwen_connect_timeout_seconds,
+            read_timeout_seconds=settings.qwen_read_timeout_seconds,
+            max_retries=0,
+        )
     retriever = HybridRetriever(
         settings=settings,
         embedding_provider=embedding,
@@ -173,15 +188,24 @@ def _build_service(factory: Any, settings: Settings) -> AnswerService:
         qwen_provider=qwen,
         settings=settings,
     )
-    return AnswerService(factory, settings, orchestrator)
+    return AnswerService(
+        factory, settings, orchestrator, aux_provider=aux_provider
+    )
 
 
 async def _close_runtime(service: AnswerService) -> None:
     """Close the production runtime resources (no-op for test stubs)."""
-    provider = getattr(service._orchestrator, "_qwen", None)
-    closer = getattr(provider, "aclose", None)
-    if callable(closer):
-        await closer()
+    providers = []
+    main = getattr(service._orchestrator, "_qwen", None)
+    aux = getattr(service, "_aux_provider", None)
+    if main is not None:
+        providers.append(main)
+    if aux is not None and aux is not main:
+        providers.append(aux)
+    for provider in providers:
+        closer = getattr(provider, "aclose", None)
+        if callable(closer):
+            await closer()
 
 
 def _replay_events_only(outcome: AcceptOutcome) -> AsyncIterator[str]:
@@ -189,11 +213,13 @@ def _replay_events_only(outcome: AcceptOutcome) -> AsyncIterator[str]:
         replay = outcome.replay
         assert replay is not None
         run_id = outcome.run_id
+        quota = outcome.quota
+        quota_remaining = outcome.quota_remaining
         events = [
             SSEEvent(
                 event="meta",
                 seq=1,
-                data={"run_id": run_id, "replayed": True, "quota": None},
+                data={"run_id": run_id, "replayed": True, "quota": quota},
             ),
             SSEEvent(event="delta", seq=2, data={"content": replay.content}),
             SSEEvent(
@@ -209,7 +235,7 @@ def _replay_events_only(outcome: AcceptOutcome) -> AsyncIterator[str]:
             SSEEvent(
                 event="usage",
                 seq=5,
-                data={"tokens": replay.tokens, "quota_remaining": None},
+                data={"tokens": replay.tokens, "quota_remaining": quota_remaining},
             ),
             SSEEvent(
                 event="done",

@@ -168,12 +168,14 @@ class TestNormalFlow:
         ]
         assert events[0].data["run_id"] == run_id
         assert events[0].data["replayed"] is False
-        assert events[0].data["quota"] is None
+        assert events[0].data["quota"]["limit"] == 100
+        assert events[0].data["quota"]["used"] == 1
+        assert events[0].data["quota"]["remaining"] == 99
         assert events[1].data == {"status": "retrieving"}
         assert events[2].data == {"status": "generating"}
         assert events[3].data["content"] == "型号 X100 的保修期为 24 个月[S1]。"
         assert events[-1].data == {"status": "completed", "reason": "normal"}
-        assert events[-2].data == {"tokens": 8, "quota_remaining": None}
+        assert events[-2].data == {"tokens": 8, "quota_remaining": 99}
         # 事件 ID 严格递增
         assert [e.seq for e in events] == list(range(1, len(events) + 1))
         # 终态
@@ -227,7 +229,7 @@ class TestFallback:
         assert delta.data["content"] == FALLBACK_TEXT
         assert events[-1].data == {"status": "fallback", "reason": "no_evidence"}
         usage = next(e for e in events if e.event == "usage")
-        assert usage.data == {"tokens": 0, "quota_remaining": None}
+        assert usage.data == {"tokens": 0, "quota_remaining": 99}
         run = session.answer_runs[run_id]
         assert run.status == "FALLBACK"
         assistant = session.messages[run.assistant_message_id]

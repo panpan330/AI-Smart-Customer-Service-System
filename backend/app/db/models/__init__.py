@@ -9,6 +9,7 @@ from app.db.models.chat_session import (
     ChatSession,
     ChatSessionStatus,
 )
+from app.db.models.daily_usage_counter import DailyUsageCounter
 from app.db.models.document import (
     Document,
     DocumentFailureStage,
@@ -52,6 +53,7 @@ __all__ = [
     "ChatSessionStatus",
     "Document",
     "DocumentChunk",
+    "DailyUsageCounter",
     "DocumentFailureStage",
     "DocumentJob",
     "DocumentJobOperation",

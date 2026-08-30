@@ -236,3 +236,117 @@ class TestErrors:
         await provider.aclose()
         # 取消后无后台生成任务残留
         assert not any(t.get_name() == "qwen-stream" for t in asyncio.all_tasks())
+
+
+class TestComplete:
+    async def test_non_streaming_parse(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.dumps(
+                {
+                    "choices": [
+                        {"message": {"content": "改写后的问题"}, "finish_reason": "stop"}
+                    ],
+                    "usage": {"prompt_tokens": 4, "completion_tokens": 3},
+                }
+            )
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                text=body,
+            )
+
+        provider = _provider(handler)
+        result = await provider.complete(
+            [{"role": "user", "content": "q"}], run_id="rw-1"
+        )
+        await provider.aclose()
+        assert result.content == "改写后的问题"
+        assert result.input_tokens == 4
+        assert result.output_tokens == 3
+        assert result.finish_reason == "stop"
+
+    async def test_missing_choices_is_invalid(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=json.dumps({"choices": []}))
+
+        provider = _provider(handler)
+        with pytest.raises(QwenProviderError) as exc:
+            await provider.complete([{"role": "user", "content": "q"}], run_id="rw-1")
+        assert exc.value.code == "LLM_INVALID_RESPONSE"
+        await provider.aclose()
+
+
+class TestStreamRetry:
+    async def test_retry_then_succeed(self):
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(503, text="busy")
+            body = _sse_chunk({"choices": [{"delta": {"content": "好"}}]})
+            body += b"data: [DONE]\n\n"
+            return httpx.Response(200, stream=httpx.ByteStream(body))
+
+        provider = _provider(
+    handler, max_retries=1, retry_base_seconds=0.01, retry_max_seconds=0.02
+)
+        deltas, result = await _collect(provider)
+        await provider.aclose()
+        assert calls["n"] == 2
+        assert deltas == ["好"]
+        assert result.content == "好"
+
+    async def test_retry_exhausted_raises(self):
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(503, text="busy")
+
+        provider = _provider(
+    handler, max_retries=1, retry_base_seconds=0.01, retry_max_seconds=0.02
+)
+        with pytest.raises(QwenProviderError) as exc:
+            await _collect(provider)
+        await provider.aclose()
+        assert exc.value.code == "LLM_UNAVAILABLE"
+        assert calls["n"] == 2  # 总尝试 2 次
+
+    async def test_auth_error_not_retried(self):
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(401, text="denied")
+
+        provider = _provider(
+    handler, max_retries=2, retry_base_seconds=0.01, retry_max_seconds=0.02
+)
+        with pytest.raises(QwenProviderError) as exc:
+            await _collect(provider)
+        await provider.aclose()
+        assert exc.value.code == "LLM_AUTH_ERROR"
+        assert calls["n"] == 1  # 不可重试，只尝试一次
+
+    async def test_no_retry_after_first_delta(self):
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            # 第 2 次连接返回 503；但首次已产出 delta，不得重连拼接第二份回答
+            if calls["n"] >= 2:
+                return httpx.Response(503, text="busy")
+            body = _sse_chunk({"choices": [{"delta": {"content": "唯一回答"}}]})
+            body += b"data: [DONE]\n\n"
+            return httpx.Response(200, stream=httpx.ByteStream(body))
+
+        provider = _provider(
+    handler, max_retries=2, retry_base_seconds=0.01, retry_max_seconds=0.02
+)
+        deltas, result = await _collect(provider)
+        await provider.aclose()
+        # 首次连接正常结束，不因后续假想 503 再调用
+        assert calls["n"] == 1
+        assert deltas == ["唯一回答"]
+        assert result.content == "唯一回答"

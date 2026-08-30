@@ -1,4 +1,6 @@
-# AI Customer Service — Backend (v0.7.0)
+# AI Customer Service — Backend (v0.8.0)
+
+v0.8.0 后端：在 v0.7 单轮核心 RAG 之上新增会话多轮上下文（最近 N 轮完整已完成 USER+ASSISTANT 对，严格按会话隔离，`rag-system-v2` Prompt 插入 `<conversation_history>`，历史只用于理解指代）、混合查询改写（规则判断 + `QWEN_AUX_MODEL` 单次非流式改写，失败/未配置安全回退原问题）、每用户每日可配置提问配额（`daily_usage_counters` 表，Asia/Shanghai 边界，`INSERT ... ON DUPLICATE KEY UPDATE` + `SELECT ... FOR UPDATE` 原子扣减，幂等重放不计数，已接受后兜底/失败/断连仍计数）、模型/检索有限重试（Qwen `stream_chat` 首 token 前指数退避 `QWEN_MAX_RETRIES` 次，检索 `RETRIEVAL_MAX_RETRIES` 次；改写不重试）、前端输入区展示剩余配额。`meta.quota` 与 `usage.quota_remaining` 由固定 null 填充为真实值；SSE 事件顺序、`delta.content`、引用、兜底与状态机保持兼容。
 
 v0.7.0 后端：在 v0.6 混合检索底座之上新增单轮核心 RAG：`POST /sessions/{id}/answers/stream`（POST SSE）、接收事务（UUID 幂等键/请求哈希/同会话单活跃回答/知识库选择）、独立 Evidence Gate 与 `rag-system-v1` 冻结 Prompt、真实 Qwen Max 非思考模式流式生成（httpx 原生，无 SDK）、增量 Citation 校验（`[S#]` 与数字锚点）、`answer_runs`/`retrieval_results`/`message_citations` 三表持久化、固定兜底话术与断连终态；`/health/ready` 新增 `llm_config=configured`（Qwen 已配置时）。
 

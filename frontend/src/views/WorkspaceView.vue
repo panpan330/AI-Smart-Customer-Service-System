@@ -469,6 +469,19 @@ onMounted(() => {
             </div>
           </div>
 
+          <div
+            v-if="store.remainingQuota.value !== null"
+            class="quota-hint"
+            data-test="quota-hint"
+          >
+            今日剩余
+            <span v-if="store.remainingQuota.value > 0" class="quota-count">{{
+              store.remainingQuota.value
+            }}</span>
+            <span v-else class="quota-exhausted">0</span>
+            次提问
+          </div>
+
           <form class="question-bar" data-test="question-bar" @submit.prevent="onSendQuestion">
             <textarea
               v-model="store.questionDraft.value"
@@ -476,7 +489,7 @@ onMounted(() => {
               rows="2"
               maxlength="500"
               placeholder="输入问题（最多 500 字），Enter 发送，Shift+Enter 换行"
-              :disabled="store.sendingQuestion.value"
+              :disabled="store.sendingQuestion.value || store.remainingQuota.value === 0"
               data-test="question-input"
               @keydown="onKeydownEnter"
             ></textarea>
@@ -485,7 +498,8 @@ onMounted(() => {
               class="btn primary"
               :disabled="
                 store.sendingQuestion.value ||
-                !store.questionDraft.value.trim()
+                !store.questionDraft.value.trim() ||
+                store.remainingQuota.value === 0
               "
               data-test="send-question"
             >
@@ -766,6 +780,20 @@ onMounted(() => {
   display: flex;
   gap: 8px;
   align-items: flex-end;
+}
+.quota-hint {
+  max-width: 760px;
+  margin: 8px auto 0;
+  font-size: 13px;
+  color: #64748b;
+}
+.quota-count {
+  font-weight: 600;
+  color: #2563eb;
+}
+.quota-exhausted {
+  font-weight: 600;
+  color: #dc2626;
 }
 .question-input {
   flex: 1;

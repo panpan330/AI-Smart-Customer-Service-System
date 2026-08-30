@@ -9,6 +9,7 @@ import uuid
 
 from app.db.models.answer_run import AnswerRun
 from app.db.models.chat_session import ChatSession
+from app.db.models.daily_usage_counter import DailyUsageCounter
 from app.db.models.document import Document
 from app.db.models.index_version import IndexVersion
 from app.db.models.knowledge_base import KnowledgeBase
@@ -40,6 +41,7 @@ class FakeSession(BaseFakeSession):
         self.answer_runs: dict[str, AnswerRun] = {}
         self.retrieval_rows: list[RetrievalResultRow] = []
         self.citations: list[MessageCitation] = []
+        self.counters: dict[tuple[str, str], DailyUsageCounter] = {}
 
     # ---- execute dispatch (extended) ----
 
@@ -64,6 +66,10 @@ class FakeSession(BaseFakeSession):
             return self._citations(params)
         if "FROM KNOWLEDGE_BASES" in upper and "EXISTS" in upper:
             return self._answerable_kbs()
+        if upper.startswith("INSERT INTO DAILY_USAGE_COUNTERS"):
+            return self._ensure_counter(params)
+        if "FROM DAILY_USAGE_COUNTERS" in upper:
+            return self._select_counter(params)
         return await super().execute(statement)
 
     # ---- answer runs ----
@@ -170,6 +176,25 @@ class FakeSession(BaseFakeSession):
         ]
         return FakeResult(rows)
 
+    def _ensure_counter(self, params: dict) -> FakeResult:
+        user_id = next(v for k, v in params.items() if "user_id" in k)
+        usage_date = next(v for k, v in params.items() if "usage_date" in k)
+        key = (user_id, usage_date)
+        if key not in self.counters:
+            self.counters[key] = DailyUsageCounter(
+                user_id=user_id,
+                usage_date=usage_date,
+                question_count=0,
+                updated_at=utc_now(),
+            )
+        return FakeResult([])
+
+    def _select_counter(self, params: dict) -> FakeResult:
+        user_id = next(v for k, v in params.items() if "user_id" in k)
+        usage_date = next(v for k, v in params.items() if "usage_date" in k)
+        row = self.counters.get((user_id, usage_date))
+        return FakeResult([row] if row is not None else [])
+
     # ---- lifecycle ----
 
     async def get(self, model, ident):
@@ -189,6 +214,9 @@ class FakeSession(BaseFakeSession):
             self.flush_error = None
             raise error
         for obj in self.added:
+            if isinstance(obj, DailyUsageCounter):
+                self.counters[(obj.user_id, obj.usage_date)] = obj
+                continue
             if obj.id is None:
                 obj.id = str(uuid.uuid4())
             now = utc_now()

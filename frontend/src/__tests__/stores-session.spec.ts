@@ -456,4 +456,44 @@ describe('sendQuestion', () => {
     expect(store.answerError.value).toBeNull()
     expect(store.streamPhase.value).toBe('idle')
   })
+
+  it('tracks remaining quota from meta and usage events', async () => {
+    stubFetch({
+      '/answers/stream': () =>
+        sseResponse(
+          'event: meta\nid: r:1\ndata: {"run_id":"r","replayed":false,"quota":{"limit":100,"used":1,"remaining":99,"reset_at":"2026-08-30T00:00:00+00:00"}}\n\n' +
+            'event: usage\nid: r:6\ndata: {"tokens":8,"quota_remaining":99}\n\n' +
+            'event: done\nid: r:7\ndata: {"status":"completed","reason":"normal"}\n\n',
+        ),
+      '/api/v1/sessions/s1': sessionDetail,
+      '/api/v1/sessions/s1/messages?after_sequence_no=0&limit=50': emptyMessages,
+    })
+    store.activeSessionId.value = 's1'
+    store.questionDraft.value = '问题'
+    await store.sendQuestion()
+    expect(store.remainingQuota.value).toBe(99)
+    expect(store.quotaLimit.value).toBe(100)
+  })
+
+  it('shows quota exhausted message on 429', async () => {
+    stubFetch({
+      '/answers/stream': () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'DAILY_QUOTA_EXCEEDED',
+              message: '今日提问次数已用完',
+              retryable: false,
+            },
+          },
+          429,
+        ),
+    })
+    store.activeSessionId.value = 's1'
+    store.questionDraft.value = '问题'
+    await store.sendQuestion()
+    expect(store.remainingQuota.value).toBe(0)
+    expect(store.answerError.value).toBe('今日提问次数已用完，请明天再试。')
+    expect(store.streamPhase.value).toBe('error')
+  })
 })

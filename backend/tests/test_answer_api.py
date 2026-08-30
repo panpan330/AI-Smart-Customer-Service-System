@@ -50,7 +50,7 @@ class SessionProvider:
 
 def _settings(**kw) -> Settings:
     base = dict(
-        app_version="0.7.0",
+        app_version="0.8.0",
         jwt_secret_key="s" * 40,
         argon2_time_cost=2,
         argon2_memory_cost_kib=1024,
@@ -239,7 +239,9 @@ class TestSseFlow:
         ]
         meta = events[0]
         assert meta["data"]["replayed"] is False
-        assert meta["data"]["quota"] is None
+        assert meta["data"]["quota"]["limit"] == 100
+        assert meta["data"]["quota"]["used"] == 1
+        assert meta["data"]["quota"]["remaining"] == 99
         assert meta["id"].startswith(meta["data"]["run_id"] + ":1")
         assert events[-1]["data"] == {"status": "completed", "reason": "normal"}
         # 第二次请求（新幂等键）仍可正常处理
@@ -298,7 +300,7 @@ class TestSseFlow:
         ]
         assert qwen.calls == 0
         assert events[-1]["data"] == {"status": "fallback", "reason": "no_evidence"}
-        assert events[-2]["data"] == {"tokens": 0, "quota_remaining": None}
+        assert events[-2]["data"] == {"tokens": 0, "quota_remaining": 99}
 
 
 def _parse_sse(text: str) -> list[dict]:

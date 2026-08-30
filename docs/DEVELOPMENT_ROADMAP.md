@@ -252,7 +252,7 @@ flowchart LR
 
 ## 9. 当前下一步
 
-`v0.5.0`、`v0.6.0` 与 `v0.7.0` 均已通过 Codex 验收。下一阶段为 `v0.8.0` 规划，尚未开始实现。
+`v0.5.0`、`v0.6.0`、`v0.7.0` 与 `v0.8.0` 均已通过 Codex 验收。下一阶段为 `v0.9.0` 规划，尚未开始实现。
 
 1. [x] 数据库实体、索引、ER 关系及状态机。
 2. [x] REST API 和 SSE 事件契约。
@@ -282,3 +282,6 @@ flowchart LR
 26. [x] Codex 新增 `docs/instructions/IMPLEMENTATION_v0.7.0.md`，冻结单轮 RAG、Qwen Max、真实 SSE、幂等持久化与引用安全边界。
 27. [x] ZCode + DeepSeek 直接完成 `v0.7.0` 实现、分层自动测试、自审与最小真实 MySQL/Qdrant/DashScope/Qwen 联调。
 28. [x] Codex 依据完整证据完成 `v0.7.0` 验收。
+29. [x] 基于 Superpowers 流程规划 `v0.8.0`：会话多轮、查询改写、每日配额与有限重试；设计经项目所有者确认并写入 `docs/superpowers/specs/` 与 `docs/superpowers/plans/`。
+30. [x] 实现 `v0.8.0`（多轮上下文、`rag-system-v2`、混合改写、`daily_usage_counters` 配额、模型/检索有限重试、前端配额展示），完成自动测试、自审与真实 MySQL/Qdrant/DashScope/Qwen 联调。
+31. [x] Codex 依据完整证据完成 `v0.8.0` 验收。

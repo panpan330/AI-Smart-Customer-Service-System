@@ -133,9 +133,9 @@ v0.5.0 已落地的补充细节：
 v0.7.0 已落地的补充细节：
 
 - 新增 `POST /api/v1/sessions/{session_id}/answers/stream`（POST SSE，需 Bearer Token 与 `Idempotency-Key: <UUID>`）。建流前保持既有 400/401/404/409/422 语义；多个可查询知识库（ACTIVE 且至少一个 READY 文档）时返回 `409 KNOWLEDGE_BASE_SELECTION_REQUIRED`，不暗选。
-- SSE 事件顺序：`meta(quota:null) → status:retrieving → status:generating → delta×N → sources → suggestions(skipped,[]) → usage(quota_remaining:null) → done(completed,normal)`；兜底为 `meta → status:retrieving → delta(固定兜底) → sources([]) → suggestions → usage(tokens=0) → done(fallback,no_evidence)`；重放为 `meta(replayed=true) → delta → sources → suggestions → usage → done`（不检索、不调用模型）。建流后失败只发一个 `error` 事件后关闭。
+- SSE 事件顺序：`meta(quota:{limit,used,remaining,reset_at}) → status:retrieving → status:generating → delta×N → sources → suggestions(skipped,[]) → usage(tokens,quota_remaining) → done(completed,normal)`；兜底为 `meta → status:retrieving → delta(固定兜底) → sources([]) → suggestions → usage(tokens=0,quota_remaining) → done(fallback,no_evidence)`；重放为 `meta(replayed=true) → delta → sources → suggestions → usage → done`（不检索、不调用模型）。建流后失败只发一个 `error` 事件后关闭。
 - 幂等语义：同键同哈希的 `COMPLETED/FALLBACK` 返回重放；活跃返回 `409 REQUEST_IN_PROGRESS`（details 含 run_id）；`FAILED/CANCELLED` 返回 `409 IDEMPOTENT_REQUEST_TERMINAL`；同键不同哈希 `409 IDEMPOTENCY_KEY_REUSED`；另一键命中活跃运行 `409 SESSION_BUSY`。
-- 本版无每日配额（`quota`/`quota_remaining` 固定 null）、无自动路由、无追问建议（`suggestions` 固定 `skipped,[]`）。
+- 每日配额（v0.8）：每用户每日按 `Asia/Shanghai` 计数，上限 `DAILY_QUESTION_LIMIT`（默认 100）；超出返回 `429 DAILY_QUOTA_EXCEEDED`（details 含 limit/used）。`meta.quota` 为 `{limit,used,remaining,reset_at}`，`usage.quota_remaining` 为剩余值；幂等重放不扣减，已接受后的兜底/失败/断连仍计数。本轮会话携带最近 `HISTORY_MAX_TURNS` 轮完整已完成 USER+ASSISTANT 历史，并根据规则用 `QWEN_AUX_MODEL` 改写追问为独立可检索问题（失败安全回退原问题）。`suggestions` 仍固定 `skipped,[]`（无追问建议）。
 
 v0.6.0 已落地的补充细节：
 

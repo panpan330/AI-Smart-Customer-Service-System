@@ -1,17 +1,19 @@
-"""Frozen RAG prompt (v0.7 §7.1): rag-system-v1.
+"""Frozen RAG prompt (v0.8 §5.2): rag-system-v2.
 
 The system prompt is the nine rules from `docs/AI架构设计.md` §9.1; the user
-prompt contains only the current question, the trusted evidence blocks in
-S1..Sn order, and the output requirements. No session history, no Answer
-Plan, no scores. Evidence text goes only into the user message. Full
-prompts, questions and evidence bodies are never logged or persisted.
+prompt contains the current question, an optional conversation history block
+(which is context only — never a fact source), the trusted evidence blocks in
+S1..Sn order, and the output requirements. No Answer Plan, no scores. Evidence
+and history text go only into the user message. Full prompts, questions,
+evidence and history bodies are never logged or persisted.
 """
 
 import re
 
 from app.ai.rag.evidence import SelectedEvidence
+from app.ai.rag.history import HistoryTurn
 
-PROMPT_VERSION = "rag-system-v1"
+PROMPT_VERSION = "rag-system-v2"
 
 SYSTEM_PROMPT_V1 = """你是企业智能客服。你的任务是仅根据本次请求提供的“可信证据”回答用户。
 
@@ -44,6 +46,8 @@ def _escape_boundaries(text: str) -> str:
         .replace("<current_question>", "&lt;current_question&gt;")
         .replace("</trusted_evidence>", "&lt;/trusted_evidence&gt;")
         .replace("<trusted_evidence>", "&lt;trusted_evidence&gt;")
+        .replace("</conversation_history>", "&lt;/conversation_history&gt;")
+        .replace("<conversation_history>", "&lt;conversation_history&gt;")
         .replace("</output_requirements>", "&lt;/output_requirements&gt;")
         .replace("<output_requirements>", "&lt;output_requirements&gt;")
     )
@@ -61,12 +65,48 @@ def _evidence_block(evidence: SelectedEvidence) -> str:
     return f"[S{evidence.source_no}]\n{content}"
 
 
-def build_user_prompt(question: str, evidence: list[SelectedEvidence]) -> str:
-    """Build the frozen user prompt; question and evidence are data, not code."""
+def _history_block(history: list[HistoryTurn], token_budget: int) -> str:
+    """Render the recent conversation history, trimmed from the oldest turns.
+
+    History is context only (the system prompt states it must never be a fact
+    source). The current question is never part of this block and is never
+    trimmed. Trimming uses a UTF-8-agnostic character budget (an approximation
+    of a token budget) and drops oldest turns first.
+    """
+    lines: list[str] = []
+    for turn in history:
+        text = _sanitize(turn.content)
+        text = _escape_boundaries(text)
+        label = "用户" if turn.role == "user" else "客服"
+        lines.append(f"{label}：{text}")
+    block = "\n".join(lines)
+    # 超预算：从最旧轮开始丢弃（逐行去掉首行）
+    while len(block) > token_budget and "\n" in block:
+        block = block[block.index("\n") + 1 :]
+    if len(block) > token_budget:
+        block = block[-token_budget:]
+    return block
+
+
+def build_user_prompt(
+    question: str,
+    evidence: list[SelectedEvidence],
+    history: list[HistoryTurn] | None = None,
+    token_budget: int = 800,
+) -> str:
+    """Build the frozen user prompt; question/evidence/history are data, not code."""
     safe_question = _escape_boundaries(_sanitize(question))
     blocks = "\n\n".join(_evidence_block(item) for item in evidence)
+    history_part = ""
+    if history:
+        history_part = (
+            "<conversation_history>\n"
+            f"{_history_block(history, token_budget)}\n"
+            "</conversation_history>\n\n"
+        )
     return (
         f"<current_question>\n{safe_question}\n</current_question>\n\n"
+        f"{history_part}"
         f"<trusted_evidence>\n{blocks}\n</trusted_evidence>\n\n"
         "<output_requirements>\n"
         "直接回答；每个句段至少一个 [S#]；不输出参考资料列表；不输出分析过程\n"

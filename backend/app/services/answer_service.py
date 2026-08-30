@@ -20,12 +20,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.providers.qwen import QwenProviderError
 from app.ai.rag.citations import CitationValidationError, collapse_whitespace
+from app.ai.rag.history import HistoryTurn
 from app.ai.rag.orchestrator import (
     PingToken,
     RAGOrchestrator,
     RetrievalOutcome,
 )
 from app.ai.rag.prompt import PROMPT_VERSION
+from app.ai.rag.query_rewriter import needs_rewrite, rewrite
 from app.core.config import Settings
 from app.core.errors import (
     IdempotencyKeyReusedError,
@@ -41,6 +43,7 @@ from app.db.models.user import utc_now
 from app.repositories.answer_repository import AnswerRepository
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.knowledge_base_repository import KnowledgeBaseRepository
+from app.services.quota_service import QuotaService
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +92,8 @@ class ReplayData:
 class AcceptOutcome:
     run_id: str
     replay: ReplayData | None = None
+    quota: dict[str, object] | None = None
+    quota_remaining: int | None = None
 
 
 @dataclass(frozen=True)
@@ -104,10 +109,14 @@ class AnswerService:
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
         orchestrator: RAGOrchestrator,
+        *,
+        aux_provider: Any = None,
     ) -> None:
         self._factory = session_factory
         self._settings = settings
         self._orchestrator = orchestrator
+        self._quota = QuotaService(settings)
+        self._aux_provider = aux_provider
 
     # ---- request hashing ----
 
@@ -165,6 +174,9 @@ class AnswerService:
                 raise KnowledgeBaseSelectionRequiredError()
             routed = [kb_ids[0]] if kb_ids else []
 
+            # 原子扣减每日配额（与消息/run 同一事务；超出限额抛 429 并回滚）
+            await self._quota.consume(user_id, session)
+
             max_seq = await conv_repo.max_sequence_no(session_id)
             user_seq = (max_seq or 0) + 1
             user_message = await conv_repo.insert_message(
@@ -216,7 +228,13 @@ class AnswerService:
         if existing.status in ("FAILED", "CANCELLED"):
             raise IdempotentRequestTerminalError()
         replay = await self._load_replay(session, existing)
-        return AcceptOutcome(run_id=existing.id, replay=replay)
+        quota = await self._quota.current(existing.user_id, session)
+        return AcceptOutcome(
+            run_id=existing.id,
+            replay=replay,
+            quota=quota.to_meta(),
+            quota_remaining=quota.remaining,
+        )
 
     async def _load_replay(
         self, session: AsyncSession, run: AnswerRun
@@ -272,7 +290,15 @@ class AnswerService:
         if run.status != "ACCEPTED":
             raise RequestInProgressError(run.id)
 
-        yield next_event("meta", {"run_id": run.id, "replayed": False, "quota": None})
+        quota_meta = await self._quota_snapshot(user_id)
+        yield next_event(
+            "meta",
+            {
+                "run_id": run.id,
+                "replayed": False,
+                "quota": quota_meta.to_meta(),
+            },
+        )
         yield next_event("status", {"status": "retrieving"})
 
         # 进入检索前提交 RETRIEVING（短事务，不持有锁等待网络）
@@ -290,11 +316,30 @@ class AnswerService:
         routed = list(run.routed_knowledge_base_ids or [])
         kb_id = routed[0] if routed else None
 
+        # 读取最近完整已完成轮作为历史（严格按会话隔离），并尝试改写追问
+        history = await self._load_history(run)
+        retrieval_query = question
+        if (
+            self._settings.rewrite_enabled
+            and self._aux_provider is not None
+            and needs_rewrite(question)
+        ):
+            standalone = await rewrite(
+                question,
+                history,
+                self._aux_provider.complete,
+                max_output_tokens=self._settings.rewrite_max_output_tokens,
+                temperature=self._settings.rewrite_temperature,
+            )
+            if standalone and standalone != question:
+                retrieval_query = standalone
+                await self._persist_retrieval_query(run.id, retrieval_query)
+
         # 检索（无事务）
         if kb_id is None:
             outcome = None
         else:
-            outcome = await self._orchestrator.retrieve(kb_id, question)
+            outcome = await self._orchestrator.retrieve(kb_id, retrieval_query)
 
         # 写检索状态与门控决策（短事务）
         answerable = outcome is not None and outcome.answerable
@@ -335,6 +380,7 @@ class AnswerService:
                 outcome.selection,
                 run_id=run_id,
                 outcome_holder=outcome_holder,
+                history=history,
             ):
                 if isinstance(item, PingToken):
                     yield next_event("ping", {})
@@ -388,6 +434,7 @@ class AnswerService:
             outcome,
             generation,
         )
+        quota_later = await self._quota_snapshot(user_id)
         yield next_event(
             "sources",
             {"items": [vars(item) for item in completed.citations]},
@@ -398,7 +445,10 @@ class AnswerService:
         )
         yield next_event(
             "usage",
-            {"tokens": completed.tokens, "quota_remaining": None},
+            {
+                "tokens": completed.tokens,
+                "quota_remaining": quota_later.remaining,
+            },
         )
         yield next_event(
             "done",
@@ -412,7 +462,11 @@ class AnswerService:
     ) -> AsyncIterator[SSEEvent]:
         async with self._factory() as session:
             replay = await self._load_replay(session, run)
-        yield next_event("meta", {"run_id": run.id, "replayed": True, "quota": None})
+            quota = await self._quota.current(run.user_id, session)
+        yield next_event(
+            "meta",
+            {"run_id": run.id, "replayed": True, "quota": quota.to_meta()},
+        )
         yield next_event("delta", {"content": replay.content})
         yield next_event(
             "sources",
@@ -424,7 +478,7 @@ class AnswerService:
         )
         yield next_event(
             "usage",
-            {"tokens": replay.tokens, "quota_remaining": None},
+            {"tokens": replay.tokens, "quota_remaining": quota.remaining},
         )
         yield next_event(
             "done",
@@ -440,6 +494,8 @@ class AnswerService:
         next_event: Callable[[str, dict[str, Any]], SSEEvent],
     ) -> AsyncIterator[SSEEvent]:
         await self._persist_fallback(run.id)
+        async with self._factory() as session:
+            quota = await self._quota.current(run.user_id, session)
         yield next_event("delta", {"content": FALLBACK_TEXT})
         yield next_event("sources", {"items": []})
         yield next_event(
@@ -448,7 +504,7 @@ class AnswerService:
         )
         yield next_event(
             "usage",
-            {"tokens": 0, "quota_remaining": None},
+            {"tokens": 0, "quota_remaining": quota.remaining},
         )
         yield next_event(
             "done",
@@ -463,6 +519,33 @@ class AnswerService:
         if run is None or run.user_id != user_id:
             return None
         return run
+
+    async def _load_history(self, run: AnswerRun) -> list[HistoryTurn]:
+        """Load the most recent complete USER+ASSISTANT turns strictly by session."""
+        before = 0
+        if run.user_message_id is not None:
+            async with self._factory() as session:
+                user_message = await session.get(Message, run.user_message_id)
+                if user_message is not None:
+                    before = user_message.sequence_no
+        async with self._factory() as session:
+            turns = await ConversationRepository(session).list_recent_completed_turns(
+                run.session_id, before, self._settings.history_max_turns
+            )
+        return turns
+
+    async def _persist_retrieval_query(self, run_id: str, query: str) -> None:
+        """Persist the rewritten retrieval query back onto the answer run."""
+        async with self._factory() as session:
+            run = await AnswerRepository(session).get_run(run_id)
+            if run is not None and run.status == "RETRIEVING":
+                run.retrieval_query = query
+                await session.commit()
+
+    async def _quota_snapshot(self, user_id: str) -> Any:
+        """Read the current daily quota snapshot (read-only, never consumes)."""
+        async with self._factory() as session:
+            return await self._quota.current(user_id, session)
 
     async def _persist_retrieval(
         self,

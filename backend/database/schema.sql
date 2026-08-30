@@ -284,3 +284,13 @@ CREATE TABLE IF NOT EXISTS `message_citations` (
   CONSTRAINT `fk_message_citations_chunk` FOREIGN KEY (`chunk_id`) REFERENCES `document_chunks` (`id`) ON DELETE SET NULL,
   CONSTRAINT `ck_message_citations_source_positive` CHECK (`source_no` > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `daily_usage_counters` (
+  `user_id` CHAR(36) NOT NULL,
+  `usage_date` CHAR(10) NOT NULL,
+  `question_count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `updated_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`user_id`, `usage_date`),
+  CONSTRAINT `fk_daily_usage_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `ck_daily_usage_question_count_nonneg` CHECK (`question_count` >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

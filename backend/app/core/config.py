@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "AI Customer Service"
-    app_version: str = "0.7.0"
+    app_version: str = "0.8.0"
     app_env: str = "development"
     log_level: str = "INFO"
     backend_host: str = "127.0.0.1"
@@ -86,6 +86,25 @@ class Settings(BaseSettings):
 
     # Question limits (v0.7 effective)
     max_question_length: int = Field(default=500, ge=1, le=5000)
+
+    # Multi-turn context (v0.8)
+    history_max_turns: int = Field(default=4, ge=0, le=20)
+    history_token_budget: int = Field(default=800, gt=0)
+
+    # Query rewrite (v0.8, hybrid; uses QWEN_AUX_MODEL)
+    rewrite_enabled: bool = True
+    rewrite_max_output_tokens: int = Field(default=160, ge=1, le=1000)
+    rewrite_temperature: float = Field(default=0.0, ge=0, le=1)
+
+    # Daily question quota (v0.8, Asia/Shanghai boundary)
+    daily_question_limit: int = Field(default=100, gt=0)
+    daily_quota_timezone: str = "Asia/Shanghai"
+
+    # Bounded retry (v0.8; total attempts = qwen_max_retries + 1)
+    qwen_max_retries: int = Field(default=1, ge=0, le=5)
+    qwen_retry_base_seconds: float = Field(default=1.0, ge=0)
+    qwen_retry_max_seconds: float = Field(default=4.0, gt=0)
+    retrieval_max_retries: int = Field(default=1, ge=0, le=5)
 
     # DashScope Dense Embedding API (frozen for v0.5)
     embedding_api_key: SecretStr = SecretStr("")
@@ -288,6 +307,29 @@ class Settings(BaseSettings):
         if timeout is not None and value <= timeout:
             raise ValueError(
                 "ANSWER_RUN_STALE_SECONDS must be > QWEN_READ_TIMEOUT_SECONDS"
+            )
+        return value
+
+    @field_validator("daily_quota_timezone")
+    @classmethod
+    def _validate_quota_tz(cls, value: str) -> str:
+        # 本项目仅支持 Asia/Shanghai（固定 UTC+8，无夏令时）。Windows 环境无
+        # tzdata，zoneinfo 无法解析 IANA 时区，故用固定偏移并在此限定取值。
+        if value != "Asia/Shanghai":
+            raise ValueError(
+                "DAILY_QUOTA_TIMEZONE must be 'Asia/Shanghai' (fixed UTC+8)"
+            )
+        return value
+
+    @field_validator("qwen_retry_max_seconds")
+    @classmethod
+    def _qwen_retry_max_not_below_base(
+        cls, value: float, info: ValidationInfo
+    ) -> float:
+        base = info.data.get("qwen_retry_base_seconds")
+        if base is not None and value < base:
+            raise ValueError(
+                "QWEN_RETRY_MAX_SECONDS must be >= QWEN_RETRY_BASE_SECONDS"
             )
         return value
 

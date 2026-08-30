@@ -45,6 +45,8 @@ const answerError = ref<string | null>(null)
 const streamedContent = ref('')
 const streamSources = ref<Citation[]>([])
 const streamPhase = ref<'idle' | 'streaming' | 'done' | 'error'>('idle')
+const remainingQuota = ref<number | null>(null)
+const quotaLimit = ref<number | null>(null)
 
 let messagesAbort: AbortController | null = null
 let answerAbort: AbortController | null = null
@@ -199,7 +201,14 @@ export function useSessionStore() {
   // ---- v0.7 answer streaming ----
 
   function onAnswerEvent(event: AnswerEvent): void {
-    if (event.event === 'delta') {
+    if (event.event === 'meta') {
+      const data = event.data as { quota?: { remaining: number; limit: number } | null }
+      const quota = data.quota
+      if (quota) {
+        remainingQuota.value = quota.remaining
+        quotaLimit.value = quota.limit
+      }
+    } else if (event.event === 'delta') {
       const data = event.data as { content?: string }
       if (typeof data.content === 'string') {
         streamedContent.value += data.content
@@ -208,6 +217,11 @@ export function useSessionStore() {
       const data = event.data as { items?: Citation[] }
       if (Array.isArray(data.items)) {
         streamSources.value = data.items
+      }
+    } else if (event.event === 'usage') {
+      const data = event.data as { quota_remaining?: number | null }
+      if (typeof data.quota_remaining === 'number') {
+        remainingQuota.value = data.quota_remaining
       }
     } else if (event.event === 'error') {
       const data = event.data as {
@@ -255,8 +269,17 @@ export function useSessionStore() {
         streamPhase.value = 'idle'
         return
       }
-      answerError.value =
-        err instanceof Error && err.message ? err.message : '回答未完成'
+      if (
+        err instanceof ApiError &&
+        err.status === 429 &&
+        err.code === 'DAILY_QUOTA_EXCEEDED'
+      ) {
+        remainingQuota.value = 0
+        answerError.value = '今日提问次数已用完，请明天再试。'
+      } else {
+        answerError.value =
+          err instanceof Error && err.message ? err.message : '回答未完成'
+      }
       streamPhase.value = 'error'
     } finally {
       sendingQuestion.value = false
@@ -292,6 +315,8 @@ export function useSessionStore() {
     streamedContent.value = ''
     streamSources.value = []
     streamPhase.value = 'idle'
+    remainingQuota.value = null
+    quotaLimit.value = null
     messagesAbort?.abort()
     messagesAbort = null
     answerAbort?.abort()
@@ -321,6 +346,8 @@ export function useSessionStore() {
     streamedContent,
     streamSources,
     streamPhase,
+    remainingQuota,
+    quotaLimit,
     loadSessions,
     createSession,
     openSession,

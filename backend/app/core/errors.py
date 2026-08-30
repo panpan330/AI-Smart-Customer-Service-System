@@ -370,3 +370,16 @@ class KnowledgeBaseSelectionRequiredError(AppError):
             status_code=409,
             retryable=False,
         )
+
+
+class DailyQuotaExceededError(AppError):
+    """The user has already consumed today's daily question quota."""
+
+    def __init__(self, limit: int, used: int) -> None:
+        super().__init__(
+            "DAILY_QUOTA_EXCEEDED",
+            "今日提问次数已用完",
+            status_code=429,
+            retryable=False,
+            details={"limit": limit, "used": used},
+        )

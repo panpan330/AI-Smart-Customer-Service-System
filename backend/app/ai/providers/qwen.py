@@ -62,6 +62,9 @@ class QwenChatProvider:
         max_output_tokens: int,
         connect_timeout_seconds: float,
         read_timeout_seconds: float,
+        max_retries: int = 0,
+        retry_base_seconds: float = 1.0,
+        retry_max_seconds: float = 4.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._api_key = api_key
@@ -69,6 +72,9 @@ class QwenChatProvider:
         self._model = model
         self._temperature = temperature
         self._max_output_tokens = max_output_tokens
+        self._max_retries = max_retries
+        self._retry_base_seconds = retry_base_seconds
+        self._retry_max_seconds = retry_max_seconds
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(
                 connect=connect_timeout_seconds,
@@ -85,6 +91,76 @@ class QwenChatProvider:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        run_id: str,
+        max_output_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> QwenStreamResult:
+        """Non-streaming completion (used by query rewrite). Never retried."""
+        payload: dict[str, Any] = {
+            "model": self._model,
+            "messages": messages,
+            "stream": False,
+            "temperature": self._temperature if temperature is None else temperature,
+            "max_tokens": (
+                self._max_output_tokens if max_output_tokens is None else max_output_tokens
+            ),
+            "enable_thinking": False,
+        }
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        started = time.monotonic()
+        try:
+            response = await self._client.post(
+                self._endpoint_url,
+                headers=headers,
+                content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            )
+            if response.status_code >= 400:
+                raise self._classify_status(response.status_code)
+            data = response.json()
+            choices = data.get("choices") or []
+            if not choices:
+                raise QwenProviderError(
+                    "LLM_INVALID_RESPONSE", "模型响应异常", retryable=False
+                )
+            choice = choices[0]
+            content = ((choice.get("message") or {}).get("content") or "").strip()
+            usage = data.get("usage") or {}
+            return QwenStreamResult(
+                content=content,
+                input_tokens=usage.get("prompt_tokens"),
+                output_tokens=usage.get("completion_tokens"),
+                finish_reason=choice.get("finish_reason"),
+                first_token_latency_ms=None,
+                total_latency_ms=int((time.monotonic() - started) * 1000),
+            )
+        except QwenProviderError:
+            raise
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "qwen complete failure: run_id=%s class=network exception_type=%s",
+                run_id,
+                type(exc).__name__,
+            )
+            raise QwenProviderError(
+                "LLM_UNAVAILABLE", "模型服务暂不可用", retryable=True
+            ) from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "qwen complete failure: run_id=%s class=protocol exception_type=%s",
+                run_id,
+                type(exc).__name__,
+            )
+            raise QwenProviderError(
+                "LLM_INVALID_RESPONSE", "模型响应异常", retryable=False
+            ) from exc
+
     async def stream_chat(
         self,
         messages: list[dict[str, str]],
@@ -95,6 +171,9 @@ class QwenChatProvider:
         """Yield content deltas; fill `result_holder[0]` on normal completion.
 
         Raise QwenProviderError on any failure; the holder stays empty then.
+        Retry only occurs for retryable failures (timeout/429/5xx/network) that
+        happen BEFORE the first visible content delta. Once any delta has been
+        emitted the stream must never be re-called to splice a second answer.
         """
         payload: dict[str, Any] = {
             "model": self._model,
@@ -116,59 +195,80 @@ class QwenChatProvider:
         input_tokens: int | None = None
         output_tokens: int | None = None
         finish_reason: str | None = None
-        try:
-            async with self._client.stream(
-                "POST",
-                self._endpoint_url,
-                headers=headers,
-                content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            ) as response:
-                status = response.status_code
-                if status >= 400:
-                    raise self._classify_status(status)
-                async for item in self._iter_sse_events(response):
-                    kind, value = item
-                    if kind == "delta":
-                        if first_token_at is None:
-                            first_token_at = time.monotonic()
-                        content_parts.append(value)
-                        yield value
-                    elif kind == "usage":
-                        input_tokens = value.get("prompt_tokens")
-                        output_tokens = value.get("completion_tokens")
-                    elif kind == "finish":
-                        finish_reason = value
-        except QwenProviderError:
-            raise
-        except httpx.TimeoutException as exc:
-            logger.warning(
-                "qwen failure: run_id=%s class=timeout exception_type=%s",
-                run_id,
-                type(exc).__name__,
-            )
-            raise QwenProviderError(
-                "LLM_TIMEOUT", "模型响应超时", retryable=True
-            ) from exc
-        except httpx.HTTPError as exc:
-            logger.warning(
-                "qwen failure: run_id=%s class=network exception_type=%s",
-                run_id,
-                type(exc).__name__,
-            )
-            raise QwenProviderError(
-                "LLM_UNAVAILABLE", "模型服务暂不可用", retryable=True
-            ) from exc
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning(
-                "qwen failure: run_id=%s class=protocol exception_type=%s",
-                run_id,
-                type(exc).__name__,
-            )
-            raise QwenProviderError(
-                "LLM_INVALID_RESPONSE", "模型响应异常", retryable=False
-            ) from exc
+        self._emitted_any = False
+
+        attempts = self._max_retries + 1
+        for attempt in range(attempts):
+            try:
+                async with self._client.stream(
+                    "POST",
+                    self._endpoint_url,
+                    headers=headers,
+                    content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                ) as response:
+                    status = response.status_code
+                    if status >= 400:
+                        error = self._classify_status(status)
+                        if self._should_attempt_retry(error, attempt, attempts):
+                            await self._sleep_backoff(attempt)
+                            continue
+                        raise error
+                    async for item in self._iter_sse_events(response):
+                        kind, value = item
+                        if kind == "delta":
+                            self._emitted_any = True
+                            if first_token_at is None:
+                                first_token_at = time.monotonic()
+                            content_parts.append(value)
+                            yield value
+                        elif kind == "usage":
+                            input_tokens = value.get("prompt_tokens")
+                            output_tokens = value.get("completion_tokens")
+                        elif kind == "finish":
+                            finish_reason = value
+                # 正常结束当前连接；标记完成以跳出重试循环
+                break
+            except QwenProviderError as exc:
+                if self._should_attempt_retry(exc, attempt, attempts):
+                    await self._sleep_backoff(attempt)
+                    continue
+                raise
+            except httpx.TimeoutException as exc:
+                logger.warning(
+                    "qwen failure: run_id=%s class=timeout exception_type=%s",
+                    run_id,
+                    type(exc).__name__,
+                )
+                error = QwenProviderError("LLM_TIMEOUT", "模型响应超时", retryable=True)
+                if self._should_attempt_retry(error, attempt, attempts):
+                    await self._sleep_backoff(attempt)
+                    continue
+                raise error from exc
+            except httpx.HTTPError as exc:
+                logger.warning(
+                    "qwen failure: run_id=%s class=network exception_type=%s",
+                    run_id,
+                    type(exc).__name__,
+                )
+                error = QwenProviderError(
+                    "LLM_UNAVAILABLE", "模型服务暂不可用", retryable=True
+                )
+                if self._should_attempt_retry(error, attempt, attempts):
+                    await self._sleep_backoff(attempt)
+                    continue
+                raise error from exc
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "qwen failure: run_id=%s class=protocol exception_type=%s",
+                    run_id,
+                    type(exc).__name__,
+                )
+                raise QwenProviderError(
+                    "LLM_INVALID_RESPONSE", "模型响应异常", retryable=False
+                ) from exc
+
         total_ms = int((time.monotonic() - started) * 1000)
         first_ms = (
             int((first_token_at - started) * 1000) if first_token_at is not None else None
@@ -183,6 +283,23 @@ class QwenChatProvider:
                 total_latency_ms=total_ms,
             )
         )
+
+    def _should_attempt_retry(
+        self, error: QwenProviderError, attempt: int, attempts: int
+    ) -> bool:
+        """Retry only retryable failures before any delta, within the attempt cap."""
+        return (
+            error.retryable
+            and not self._emitted_any
+            and attempt < attempts - 1
+        )
+
+    async def _sleep_backoff(self, attempt: int) -> None:
+        import random
+
+        cap = self._retry_base_seconds * (2 ** attempt)
+        delay = min(cap, self._retry_max_seconds)
+        await asyncio.sleep(delay * (0.5 + random.random() * 0.5))
 
     async def _iter_sse_events(
         self, response: httpx.Response

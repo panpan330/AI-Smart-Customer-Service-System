@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.rag.history import HistoryTurn
 from app.db.models.chat_session import ChatSession
 from app.db.models.message import Message
 from app.db.models.message_feedback import MessageFeedback
@@ -174,6 +175,43 @@ class ConversationRepository:
         )
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_recent_completed_turns(
+        self, session_id: str, before_sequence_no: int, turns: int
+    ) -> list[HistoryTurn]:
+        """Return the most recent `turns` complete USER+ASSISTANT pairs.
+
+        A turn is only included when BOTH the USER message and the following
+        ASSISTANT message are `COMPLETED`; FAILED/CANCELLED/PENDING/STREAMING
+        messages never enter the context. Strictly scoped to the session and
+        ordered ascending by sequence number.
+        """
+        if turns <= 0:
+            return []
+        stmt = (
+            select(Message)
+            .where(
+                Message.session_id == session_id,
+                Message.sequence_no < before_sequence_no,
+                Message.status == "COMPLETED",
+            )
+            .order_by(Message.sequence_no.desc())
+            .limit(turns * 2)
+        )
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+        rows.reverse()  # 升序
+        history: list[HistoryTurn] = []
+        i = 0
+        while i + 1 < len(rows):
+            user, assistant = rows[i], rows[i + 1]
+            if user.role == "USER" and assistant.role == "ASSISTANT":
+                history.append(HistoryTurn(role="user", content=user.content))
+                history.append(HistoryTurn(role="assistant", content=assistant.content))
+                i += 2
+            else:
+                i += 1
+        return history
 
     async def feedback_for_messages(
         self, user_id: str, message_ids: list[str]

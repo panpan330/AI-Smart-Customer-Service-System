@@ -2,10 +2,17 @@ import { API_BASE_URL } from './health'
 import { ApiError } from './client'
 import type { Citation } from '../types'
 
+export interface AnswerQuota {
+  limit: number
+  used: number
+  remaining: number
+  reset_at: string
+}
+
 export interface AnswerMeta {
   run_id: string
   replayed: boolean
-  quota: number | null
+  quota: AnswerQuota | null
 }
 
 export interface AnswerDelta {

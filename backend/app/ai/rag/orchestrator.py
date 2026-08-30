@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from app.ai.providers.qwen import QwenChatProvider, QwenStreamResult
 from app.ai.rag.citations import SentenceBuffer
 from app.ai.rag.evidence import EvidenceSelection, SelectedEvidence, select_evidence
+from app.ai.rag.history import HistoryTurn
 from app.ai.rag.prompt import SYSTEM_PROMPT_V1, build_user_prompt
 from app.ai.retrieval.hybrid_retriever import HybridRetriever
 from app.ai.retrieval.models import RetrievalResult
@@ -62,8 +63,24 @@ class RAGOrchestrator:
     async def retrieve(
         self, knowledge_base_id: str, question: str
     ) -> RetrievalOutcome:
-        """Run hybrid retrieval and the evidence gate/selector."""
-        result = await self._retriever.retrieve(knowledge_base_id, question)
+        """Run hybrid retrieval and the evidence gate/selector.
+
+        Retries a retryable retrieval failure up to `retrieval_max_retries`
+        extra attempts; exhausting retries re-raises so the run fails rather
+        than silently presenting an empty retrieval as an answer.
+        """
+        from app.ai.retrieval.hybrid_retriever import RetrievalError
+
+        attempts = self._settings.retrieval_max_retries + 1
+        result = None
+        for attempt in range(attempts):
+            try:
+                result = await self._retriever.retrieve(knowledge_base_id, question)
+                break
+            except RetrievalError as exc:
+                if not exc.retryable or attempt >= attempts - 1:
+                    raise
+        assert result is not None
         selection = select_evidence(
             list(result.candidates),
             question,
@@ -83,6 +100,7 @@ class RAGOrchestrator:
         *,
         run_id: str,
         outcome_holder: list[GenerationOutcome],
+        history: list[HistoryTurn] | None = None,
     ) -> AsyncIterator[str | PingToken]:
         """Stream validated answer sentences; fill `outcome_holder[0]` at the end.
 
@@ -103,7 +121,10 @@ class RAGOrchestrator:
             {
                 "role": "user",
                 "content": build_user_prompt(
-                    question, list(selection.selected)
+                    question,
+                    list(selection.selected),
+                    history=history or [],
+                    token_budget=self._settings.history_token_budget,
                 ),
             },
         ]

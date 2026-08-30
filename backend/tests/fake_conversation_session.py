@@ -96,6 +96,8 @@ class FakeSession:
             return self._max_sequence(params)
         if "FROM messages" in sql and "count(*) AS count_1" in sql:
             return self._count_messages(params)
+        if "ORDER BY messages.sequence_no DESC" in sql:
+            return self._recent_completed_turns(params)
         if "ORDER BY messages.sequence_no" in sql:
             return self._list_messages_after(params)
         if "FROM message_feedback" in sql:
@@ -216,6 +218,24 @@ class FakeSession:
                 if m.session_id == session_id and m.sequence_no > after
             ),
             key=lambda m: m.sequence_no,
+        )
+        return FakeResult(rows[:limit])
+
+    def _recent_completed_turns(self, params: dict) -> FakeResult:
+        session_id = params.get("session_id_1")
+        before = params.get("sequence_no_1", 0)
+        limit = params.get("param_1", 100)
+        # 真实 SQL 为 ORDER BY sequence_no DESC LIMIT N：取最近 N 条，降序返回
+        rows = sorted(
+            (
+                m
+                for m in self.messages.values()
+                if m.session_id == session_id
+                and m.sequence_no < before
+                and m.status == "COMPLETED"
+            ),
+            key=lambda m: m.sequence_no,
+            reverse=True,
         )
         return FakeResult(rows[:limit])
 

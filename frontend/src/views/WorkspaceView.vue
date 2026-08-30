@@ -532,6 +532,13 @@ onMounted(() => {
               >{{ intentLabel(store.streamIntent.value) }}</span
             >
             <div
+              v-if="store.streamRoute.value.length"
+              class="route-note"
+              data-test="stream-route"
+            >
+              知识库：{{ store.streamRoute.value.map((kb) => kb.name).join('、') }}
+            </div>
+            <div
               v-if="store.streamedContent.value"
               class="stream-draft"
               data-test="stream-draft"
@@ -895,6 +902,11 @@ onMounted(() => {
   color: #6b7280;
   background: #f1f5f9;
   border-radius: 999px;
+}
+.route-note {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #64748b;
 }
 .suggestions {
   margin-top: 8px;

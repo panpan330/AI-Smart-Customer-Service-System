@@ -46,6 +46,7 @@ const streamedContent = ref('')
 const streamSources = ref<Citation[]>([])
 const streamIntent = ref<string | null>(null)
 const streamSuggestions = ref<string[]>([])
+const streamRoute = ref<Array<{ id: string; name: string }>>([])
 const streamPhase = ref<'idle' | 'streaming' | 'done' | 'error'>('idle')
 const remainingQuota = ref<number | null>(null)
 const quotaLimit = ref<number | null>(null)
@@ -103,6 +104,7 @@ export function useSessionStore() {
     streamSources.value = []
     streamIntent.value = null
     streamSuggestions.value = []
+    streamRoute.value = []
     streamPhase.value = 'idle'
     answerError.value = null
     messagesAbort?.abort()
@@ -234,6 +236,11 @@ export function useSessionStore() {
       if (typeof data.intent === 'string') {
         streamIntent.value = data.intent
       }
+    } else if (event.event === 'route') {
+      const data = event.data as { knowledge_bases?: Array<{ id: string; name: string }> }
+      if (Array.isArray(data.knowledge_bases)) {
+        streamRoute.value = data.knowledge_bases
+      }
     } else if (event.event === 'suggestions') {
       const data = event.data as { items?: string[] }
       if (Array.isArray(data.items)) {
@@ -271,6 +278,7 @@ export function useSessionStore() {
     streamSources.value = []
     streamIntent.value = null
     streamSuggestions.value = []
+    streamRoute.value = []
     streamPhase.value = 'streaming'
     answerAbort = new AbortController()
     const sessionId = activeSessionId.value
@@ -339,6 +347,7 @@ export function useSessionStore() {
     streamSources.value = []
     streamIntent.value = null
     streamSuggestions.value = []
+    streamRoute.value = []
     streamPhase.value = 'idle'
     remainingQuota.value = null
     quotaLimit.value = null
@@ -372,6 +381,7 @@ export function useSessionStore() {
     streamSources,
     streamIntent,
     streamSuggestions,
+    streamRoute,
     streamPhase,
     remainingQuota,
     quotaLimit,

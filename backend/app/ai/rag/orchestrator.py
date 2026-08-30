@@ -11,12 +11,14 @@ the service converts it to an SSE comment frame.
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from typing import Any
 
 from app.ai.providers.qwen import QwenChatProvider, QwenStreamResult
 from app.ai.rag.citations import SentenceBuffer
 from app.ai.rag.evidence import EvidenceSelection, SelectedEvidence, select_evidence
 from app.ai.rag.history import HistoryTurn
 from app.ai.rag.prompt import SYSTEM_PROMPT_V1, build_user_prompt
+from app.ai.rag.router import RouteDecision
 from app.ai.retrieval.hybrid_retriever import HybridRetriever
 from app.ai.retrieval.models import RetrievalResult
 from app.core.config import Settings
@@ -46,6 +48,14 @@ class GenerationOutcome:
     result: QwenStreamResult | None
     used_source_ids: frozenset[int]
     emitted_count: int
+
+
+@dataclass(frozen=True)
+class RouteData:
+    decision: RouteDecision
+    query_vector: list[float]
+    candidates: list[Any]
+    ranking: tuple[tuple[str, float], ...]
 
 
 class RAGOrchestrator:
@@ -84,6 +94,68 @@ class RAGOrchestrator:
         selection = select_evidence(
             list(result.candidates),
             question,
+            dense_min_score=self._settings.rag_dense_min_score,
+            lexical_anchor_coverage_threshold=(
+                self._settings.rag_lexical_anchor_coverage
+            ),
+            final_evidence_top_k=self._settings.final_evidence_top_k,
+            final_evidence_per_document=self._settings.final_evidence_per_document,
+        )
+        return RetrievalOutcome(result=result, selection=selection)
+
+    async def route(
+        self,
+        query: str,
+        candidates: list[Any],
+    ) -> "RouteData":
+        """Evaluate candidate KBs and decide the route (never calls Qwen).
+
+        Generates the query Dense vector ONCE (reused by the subsequent
+        ``retrieve_selected``), runs a single joint Dense probe across all
+        candidates, and applies the deterministic routing rules. No extra model
+        calls beyond the single embedding.
+        """
+        from app.ai.rag.router import combined_score, decide
+
+        embedded = await self._retriever.embed_query(query)
+        query_vector = list(embedded.vectors[0])
+        candidate_ids = [kb.id for kb in candidates]
+        dense_scores = await self._retriever.probe_dense(candidate_ids, query_vector)
+        decision = decide(query, candidates, dense_scores)
+        ranking = tuple(
+            sorted(
+                (
+                    (
+                        kb.id,
+                        combined_score(
+                            query, kb, dense_score=dense_scores.get(kb.id)
+                        ),
+                    )
+                    for kb in candidates
+                ),
+                key=lambda t: (-t[1], t[0]),
+            )
+        )
+        return RouteData(
+            decision=decision,
+            query_vector=query_vector,
+            candidates=candidates,
+            ranking=ranking,
+        )
+
+    async def retrieve_selected(
+        self,
+        knowledge_base_ids: list[str],
+        query: str,
+        query_vector: list[float],
+    ) -> RetrievalOutcome:
+        """Joint retrieval across the selected KBs reusing the route embedding."""
+        result = await self._retriever.retrieve_many(
+            knowledge_base_ids, query, query_vector=query_vector
+        )
+        selection = select_evidence(
+            list(result.candidates),
+            query,
             dense_min_score=self._settings.rag_dense_min_score,
             lexical_anchor_coverage_threshold=(
                 self._settings.rag_lexical_anchor_coverage

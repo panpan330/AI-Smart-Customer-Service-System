@@ -34,7 +34,6 @@ from app.core.config import Settings
 from app.core.errors import (
     IdempotencyKeyReusedError,
     IdempotentRequestTerminalError,
-    KnowledgeBaseSelectionRequiredError,
     RequestInProgressError,
     SessionBusyError,
     SessionNotFoundError,
@@ -173,9 +172,9 @@ class AnswerService:
                 raise SessionBusyError()
 
             kb_ids = await kb_repo.list_answerable_ids()
-            if len(kb_ids) > 1:
-                raise KnowledgeBaseSelectionRequiredError()
-            routed = [kb_ids[0]] if kb_ids else []
+            # v1.2 自动路由：不再返回 KNOWLEDGE_BASE_SELECTION_REQUIRED。
+            # 记录候选知识库；实际选中的 1-2 个知识库在检索阶段动态确定并回写。
+            routed = list(kb_ids)
 
             # 原子扣减每日配额（与消息/run 同一事务；超出限额抛 429 并回滚）
             await self._quota.consume(user_id, session)
@@ -324,8 +323,6 @@ class AnswerService:
             await session.commit()
 
         question = run.retrieval_query or ""
-        routed = list(run.routed_knowledge_base_ids or [])
-        kb_id = routed[0] if routed else None
 
         # 读取最近完整已完成轮作为历史（严格按会话隔离），并做意图识别+改写预处理
         history = await self._load_history(run)
@@ -354,11 +351,67 @@ class AnswerService:
                 retrieval_query = rewritten
                 await self._persist_retrieval_query(run.id, retrieval_query)
 
-        # 检索（无事务）
-        if kb_id is None:
+        # v1.2 自动路由 + 联合检索（无事务，query embedding 一次生成复用）
+        outcome = None
+        route_detail: dict[str, Any] | None = None
+        kb_ids: list[str] = []
+        name_map: dict[str, str] = {}
+        async with self._factory() as session:
+            candidate_ids = await KnowledgeBaseRepository(session).list_answerable_ids()
+        if not candidate_ids:
             outcome = None
+        elif len(candidate_ids) == 1:
+            # 单库：走原单库检索路径（不触发 route/probe，避免多余 Embedding 调用）
+            kb_ids = [candidate_ids[0]]
+            outcome = await self._orchestrator.retrieve(
+                candidate_ids[0], retrieval_query
+            )
         else:
-            outcome = await self._orchestrator.retrieve(kb_id, retrieval_query)
+            # 多库：自动路由 + 联合检索（query embedding 一次生成复用）
+            async with self._factory() as session:
+                candidate_kbs = await KnowledgeBaseRepository(session).list_answerable()
+            name_map = {kb.id: kb.name for kb in candidate_kbs}
+            route_data = await self._orchestrator.route(retrieval_query, candidate_kbs)
+            kb_ids = list(route_data.decision.knowledge_base_ids)
+            if kb_ids:
+                outcome = await self._orchestrator.retrieve_selected(
+                    kb_ids, retrieval_query, route_data.query_vector
+                )
+                # 首选库无证据 → 一次受限扩展到第二候选库（避免错误路由静默漏检）
+                if not outcome.answerable and len(kb_ids) == 1:
+                    second = next(
+                        (
+                            rid
+                            for rid, _score in route_data.ranking
+                            if rid != kb_ids[0]
+                        ),
+                        None,
+                    )
+                    if second is not None:
+                        extended = [kb_ids[0], second]
+                        outcome = await self._orchestrator.retrieve_selected(
+                            extended, retrieval_query, route_data.query_vector
+                        )
+                        kb_ids = extended
+
+        if outcome is not None:
+            # 最终选中的知识库名称（单库时补查）+ 回写 + route 事件
+            if not name_map:
+                async with self._factory() as session:
+                    name_map = {
+                        kb.id: kb.name
+                        for kb in await KnowledgeBaseRepository(session).list_by_ids(
+                            kb_ids
+                        )
+                    }
+            await self._persist_routed_kb_ids(run.id, kb_ids)
+            route_detail = {
+                "strategy": "single" if len(kb_ids) == 1 else "auto",
+                "knowledge_bases": [
+                    {"id": kb_id, "name": name_map.get(kb_id, kb_id)}
+                    for kb_id in kb_ids
+                ],
+            }
 
         # 写检索状态与门控决策（短事务）
         answerable = outcome is not None and outcome.answerable
@@ -382,6 +435,9 @@ class AnswerService:
                     now=utc_now(),
                 )
             await session.commit()
+
+        if route_detail is not None:
+            yield next_event("route", route_detail)
 
         if outcome is None or not outcome.answerable:
             async for event in self._fallback_events(run, next_event):
@@ -505,10 +561,24 @@ class AnswerService:
         async with self._factory() as session:
             replay = await self._load_replay(session, run)
             quota = await self._quota.current(run.user_id, session)
+            routed_ids = list(run.routed_knowledge_base_ids or [])
+            routed_kbs = await KnowledgeBaseRepository(session).list_by_ids(routed_ids)
+            name_by_id = {kb.id: kb.name for kb in routed_kbs}
         yield next_event(
             "meta",
             {"run_id": run.id, "replayed": True, "quota": quota.to_meta()},
         )
+        if routed_ids:
+            yield next_event(
+                "route",
+                {
+                    "strategy": "auto",
+                    "knowledge_bases": [
+                        {"id": kb_id, "name": name_by_id.get(kb_id, kb_id)}
+                        for kb_id in routed_ids
+                    ],
+                },
+            )
         yield next_event("delta", {"content": replay.content})
         yield next_event(
             "sources",
@@ -588,6 +658,14 @@ class AnswerService:
             run = await AnswerRepository(session).get_run(run_id)
             if run is not None and run.status == "RETRIEVING":
                 run.retrieval_query = query
+                await session.commit()
+
+    async def _persist_routed_kb_ids(self, run_id: str, kb_ids: list[str]) -> None:
+        """Persist the final routed knowledge-base ids back onto the answer run."""
+        async with self._factory() as session:
+            run = await AnswerRepository(session).get_run(run_id)
+            if run is not None and run.status == "RETRIEVING":
+                run.routed_knowledge_base_ids = list(kb_ids)
                 await session.commit()
 
     async def _persist_message_intent(self, run_id: str, intent: str) -> None:

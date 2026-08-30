@@ -27,6 +27,11 @@ export interface AnswerIntentEvent {
   intent: string
 }
 
+export interface AnswerRouteEvent {
+  strategy: string
+  knowledge_bases: Array<{ id: string; name: string }>
+}
+
 export interface AnswerSuggestionsEvent {
   status: 'ready' | 'skipped'
   items: string[]

@@ -252,7 +252,7 @@ flowchart LR
 
 ## 9. 当前下一步
 
-`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0` 与 `v1.1.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；全新克隆演练由 Codex 在最终提交前另行执行）。下一阶段为 `v1.2.0` 规划，尚未开始实现。
+`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0`、`v1.1.0` 与 `v1.2.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；v1.2.0 采用真实双库联调与人工页面确认；全新克隆演练由 Codex 在最终提交前另行执行）。下一阶段为 `v1.3.0` 规划，尚未开始实现。
 
 1. [x] 数据库实体、索引、ER 关系及状态机。
 2. [x] REST API 和 SSE 事件契约。
@@ -294,3 +294,6 @@ flowchart LR
 38. [x] 基于 Superpowers 流程规划 `v1.1.0`：意图识别（产品咨询/售后问题/闲聊/投诉）与追问建议（2–3 条可点击），复用 `QWEN_AUX_MODEL`、保持严格 RAG、控制新增调用/延迟/成本；边界（不实现意图路由/管理统计/完整 Evidence Guard/OCR/多模态）。
 39. [x] 实现 `v1.1.0`：新增 `message_suggestions` 表（Alembic `0008`）与意图一体化预处理（一次 aux 调用产出 `intent`+改写，失败回退 `unknown`/原问题、不阻断），建议仅在正常且命中证据后生成并持久化（失败发 `warning` 不改回答状态；无证据/FAILED/CANCELLED 不生成），SSE 增加 `status:classifying`/`intent`/`warning` 与 `suggestions(ready|skipped)`、历史/重放读回，前端展示意图标签与可点击建议（只填入输入框不自动发送）；补齐后端迁移/意图/建议/重放测试、前端测试、真实最小联调（带证据：intent+建议+引用；无证据：兜底只意图无建议）并与 `docs/数据库设计.md`/`docs/API文档.md` 同步。
 40. [x] Codex 依据完整证据完成 `v1.1.0` 最终验收（意图识别与追问建议；验收采用真实最小联调与人工页面确认）。
+41. [x] 基于 Superpowers 流程规划 `v1.2.0`：自动知识库路由（多库时后端自动选 1–2 个最相关库，不再返回 `KNOWLEDGE_BASE_SELECTION_REQUIRED`），复用 `QWEN_AUX_MODEL`、保持严格 RAG、控制成本；边界（不实现管理统计/完整 Evidence Guard/OCR/多模态）。
+42. [x] 实现 `v1.2.0`：路由评估（`routing_keywords` 命中 + `name/description` 词法重叠 + 一次联合 Dense 探测最高分，query 向量仅生成一次复用）、联合过滤一次完整 Dense+BM25 检索（全局 RRF/去重/Top-K/Evidence Gate，source_no 跨库连续）、首选库无证据一次受限扩展、`answer_runs.routed_knowledge_base_ids` 回写 + SSE `route` 事件（策略+库名）+ 重放/历史一致、前端展示使用知识库；补齐路由评测样本测试、多库集成测试、真实双库联调并与 `docs/API文档.md`/`docs/数据库设计.md` 同步。v1.2 无新增迁移（复用现有 `routed_knowledge_base_ids` 列）。
+43. [x] Codex 依据完整证据完成 `v1.2.0` 最终验收（自动知识库路由；验收采用真实双库联调与人工页面确认）。

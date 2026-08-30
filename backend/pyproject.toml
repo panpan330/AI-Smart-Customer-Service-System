@@ -1,6 +1,6 @@
 [project]
 name = "ai-customer-service-backend"
-version = "1.1.0"
+version = "1.2.0"
 description = "AI customer service backend skeleton"
 requires-python = ">=3.12"
 

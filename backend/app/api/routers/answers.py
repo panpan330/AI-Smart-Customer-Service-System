@@ -19,6 +19,8 @@ from app.core.errors import AppError
 from app.core.request_id import get_request_id
 from app.db.models.user import User
 from app.db.session import get_session_factory
+from app.repositories.answer_repository import AnswerRepository
+from app.repositories.knowledge_base_repository import KnowledgeBaseRepository
 from app.schemas.answer import AnswerStreamRequest
 from app.services.answer_service import (
     AcceptOutcome,
@@ -103,7 +105,7 @@ async def stream_answer(
     )
     if outcome.replay is not None:
         # 命中可重放记录：返回 SSE 200，不创建任何数据
-        events = _replay_events_only(outcome)
+        events = _replay_events_only(outcome, settings)
         return _response(events, outcome.run_id, request_id)
 
     async def event_stream() -> AsyncIterator[str]:
@@ -208,46 +210,97 @@ async def _close_runtime(service: AnswerService) -> None:
             await closer()
 
 
-def _replay_events_only(outcome: AcceptOutcome) -> AsyncIterator[str]:
+def _replay_events_only(
+    outcome: AcceptOutcome, settings: Settings
+) -> AsyncIterator[str]:
     async def _generate() -> AsyncIterator[str]:
         replay = outcome.replay
         assert replay is not None
         run_id = outcome.run_id
         quota = outcome.quota
         quota_remaining = outcome.quota_remaining
-        events = [
+        # 加载最终路由知识库（名称用于展示）
+        routed_ids: list[str] = []
+        name_by_id: dict[str, str] = {}
+        async with get_session_factory(settings)() as session:
+            run = await AnswerRepository(session).get_run(run_id)
+            if run is not None:
+                routed_ids = list(run.routed_knowledge_base_ids or [])
+                kbs = await KnowledgeBaseRepository(session).list_by_ids(routed_ids)
+                name_by_id = {kb.id: kb.name for kb in kbs}
+        events: list[SSEEvent] = [
             SSEEvent(
                 event="meta",
                 seq=1,
                 data={"run_id": run_id, "replayed": True, "quota": quota},
             ),
-            SSEEvent(event="delta", seq=2, data={"content": replay.content}),
+        ]
+        seq = 2
+        if routed_ids:
+            events.append(
+                SSEEvent(
+                    event="route",
+                    seq=seq,
+                    data={
+                        "strategy": "auto",
+                        "knowledge_bases": [
+                            {
+                                "id": kb_id,
+                                "name": name_by_id.get(kb_id, kb_id),
+                            }
+                            for kb_id in routed_ids
+                        ],
+                    },
+                )
+            )
+            seq += 1
+        events.append(SSEEvent(event="delta", seq=seq, data={"content": replay.content}))
+        seq += 1
+        events.append(
             SSEEvent(
                 event="sources",
-                seq=3,
+                seq=seq,
                 data={"items": [vars(item) for item in replay.citations]},
-            ),
-            SSEEvent(
-                event="suggestions",
-                seq=4,
-                data={"items": [], "status": "skipped"},
-            ),
+            )
+        )
+        seq += 1
+        if replay.suggestions:
+            events.append(
+                SSEEvent(
+                    event="suggestions",
+                    seq=seq,
+                    data={"status": "ready", "items": list(replay.suggestions)},
+                )
+            )
+        else:
+            events.append(
+                SSEEvent(
+                    event="suggestions",
+                    seq=seq,
+                    data={"items": [], "status": "skipped"},
+                )
+            )
+        seq += 1
+        events.append(
             SSEEvent(
                 event="usage",
-                seq=5,
+                seq=seq,
                 data={"tokens": replay.tokens, "quota_remaining": quota_remaining},
-            ),
+            )
+        )
+        seq += 1
+        events.append(
             SSEEvent(
                 event="done",
-                seq=6,
+                seq=seq,
                 data={
                     "status": "fallback"
                     if replay.finish_reason == "fallback"
                     else "completed",
                     "reason": replay.finish_reason,
                 },
-            ),
-        ]
+            )
+        )
         for event in events:
             yield _encode_event(event, run_id)
 

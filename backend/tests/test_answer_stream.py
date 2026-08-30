@@ -62,6 +62,25 @@ class FakeRetriever:
 
     async def retrieve(self, knowledge_base_id: str, question: str) -> RetrievalResult:
         self.calls += 1
+        return self._result(knowledge_base_id)
+
+    async def retrieve_many(
+        self, knowledge_base_ids, query: str, *, query_vector=None
+    ) -> RetrievalResult:
+        self.calls += 1
+        ids = list(knowledge_base_ids)
+        return self._result(ids[0] if ids else "none")
+
+    async def embed_query(self, text: str):
+        class _Embed:
+            vectors = [[0.1] * 8]
+            usage = {}
+        return _Embed()
+
+    async def probe_dense(self, knowledge_base_ids, query_vector, *, per_kb=5) -> dict[str, float]:
+        return {kb_id: 0.9 for kb_id in knowledge_base_ids}
+
+    def _result(self, knowledge_base_id: str) -> RetrievalResult:
         return RetrievalResult(
             retrieval_config_version="hybrid-rrf-test",
             index_version_id="ver-1",
@@ -164,7 +183,8 @@ class TestNormalFlow:
         events = [e async for e in _events(service, run_id)]
         kinds = [e.event for e in events]
         assert kinds == [
-            "meta", "status", "status", "delta", "delta", "sources", "suggestions", "usage", "done",
+            "meta", "status", "route", "status", "delta", "delta",
+            "sources", "suggestions", "usage", "done",
         ]
         assert events[0].data["run_id"] == run_id
         assert events[0].data["replayed"] is False
@@ -172,8 +192,10 @@ class TestNormalFlow:
         assert events[0].data["quota"]["used"] == 1
         assert events[0].data["quota"]["remaining"] == 99
         assert events[1].data == {"status": "retrieving"}
-        assert events[2].data == {"status": "generating"}
-        assert events[3].data["content"] == "型号 X100 的保修期为 24 个月[S1]。"
+        assert events[2].data["strategy"] == "single"
+        assert events[2].data["knowledge_bases"][0]["name"] == "2222"
+        assert events[3].data == {"status": "generating"}
+        assert events[4].data["content"] == "型号 X100 的保修期为 24 个月[S1]。"
         assert events[-1].data == {"status": "completed", "reason": "normal"}
         assert events[-2].data == {"tokens": 8, "quota_remaining": 99}
         # 事件 ID 严格递增
@@ -223,7 +245,10 @@ class TestFallback:
         run_id = await _accept(session, service, question="完全无关的问题")
         events = [e async for e in _events(service, run_id)]
         kinds = [e.event for e in events]
-        assert kinds == ["meta", "status", "delta", "sources", "suggestions", "usage", "done"]
+        assert kinds == [
+            "meta", "status", "route", "delta", "sources",
+            "suggestions", "usage", "done",
+        ]
         assert qwen.calls == 0  # 兜底不调用 Qwen
         delta = next(e for e in events if e.event == "delta")
         assert delta.data["content"] == FALLBACK_TEXT
@@ -314,13 +339,13 @@ class TestReplay:
         service._orchestrator._retriever.calls = 0  # type: ignore[attr-defined]
         replay_events = [e async for e in _events(service, outcome.run_id)]
         kinds = [e.event for e in replay_events]
-        assert kinds == ["meta", "delta", "sources", "suggestions", "usage", "done"]
+        assert kinds == ["meta", "route", "delta", "sources", "suggestions", "usage", "done"]
         assert replay_events[0].data["replayed"] is True
         assert "status" not in kinds  # 不发 retrieving/generating
         assert qwen.calls == 0
         assert service._orchestrator._retriever.calls == 0  # type: ignore[attr-defined]
         assert (
-            replay_events[1].data["content"]
+            replay_events[2].data["content"]
             == "型号 X100 的保修期为 24 个月[S1]。延保一年收费 199 元[S1]。"
         )
         # 不新增消息/run

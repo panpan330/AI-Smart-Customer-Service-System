@@ -144,6 +144,22 @@ class FakeSession:
             return FakeResult(
                 [kb for kb in self.knowledge_bases.values() if kb.name == name]
             )
+        if "id IN" in sql:
+            ids = params.get("id_1")
+            if isinstance(ids, list):
+                id_set = set(ids)
+            else:
+                # in_ 可能展开为多个 param
+                id_set = set(
+                    v for k, v in params.items() if k.startswith("id_")
+                )
+            return FakeResult(
+                [
+                    kb
+                    for kb in self.knowledge_bases.values()
+                    if kb.id in id_set
+                ]
+            )
         kb = self.knowledge_bases.get(params.get("id_1"))
         return FakeResult([kb] if kb else [])
 

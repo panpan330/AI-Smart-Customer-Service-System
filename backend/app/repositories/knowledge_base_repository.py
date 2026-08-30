@@ -1,5 +1,7 @@
 """Knowledge base data access with aggregate document counts (no N+1)."""
 
+from collections.abc import Sequence
+
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +34,37 @@ class KnowledgeBaseRepository:
 
     async def get(self, knowledge_base_id: str) -> KnowledgeBase | None:
         return await self._session.get(KnowledgeBase, knowledge_base_id)
+
+    async def list_by_ids(
+        self, knowledge_base_ids: Sequence[str]
+    ) -> list[KnowledgeBase]:
+        """Fetch full knowledge-base entities by id (order preserved for diagnostics)."""
+        if not knowledge_base_ids:
+            return []
+        stmt = select(KnowledgeBase).where(KnowledgeBase.id.in_(knowledge_base_ids))
+        result = await self._session.execute(stmt)
+        rows = list(result.scalars().all())
+        order = {kb_id: i for i, kb_id in enumerate(knowledge_base_ids)}
+        rows.sort(key=lambda kb: order.get(kb.id, len(order)))
+        return rows
+
+    async def list_answerable(self) -> list[KnowledgeBase]:
+        """Full ACTIVE knowledge bases that have >=1 READY document (v1.2 routing)."""
+        stmt = (
+            select(KnowledgeBase)
+            .where(
+                KnowledgeBase.status == "ACTIVE",
+                exists(
+                    select(Document.id).where(
+                        Document.knowledge_base_id == KnowledgeBase.id,
+                        Document.status == DocumentStatus.READY.value,
+                    )
+                ),
+            )
+            .order_by(KnowledgeBase.created_at.asc(), KnowledgeBase.id.asc())
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
 
     async def lock(self, knowledge_base_id: str) -> KnowledgeBase | None:
         stmt = (

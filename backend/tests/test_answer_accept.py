@@ -8,7 +8,6 @@ from app.core.config import Settings
 from app.core.errors import (
     IdempotencyKeyReusedError,
     IdempotentRequestTerminalError,
-    KnowledgeBaseSelectionRequiredError,
     RequestInProgressError,
     SessionBusyError,
     SessionNotFoundError,
@@ -134,10 +133,14 @@ class TestAcceptSuccess:
         session = FakeSession()
         _seed(session, kb_ids=[KB_A, KB_B])
         service = _service(session)
-        with pytest.raises(KnowledgeBaseSelectionRequiredError):
-            await service.accept(USER, SESSION, "q", KEY, _hash(SESSION, "q"))
-        assert session.answer_runs == {}
-        assert session.messages == {}
+        # v1.2 自动路由：多库不再返回 KNOWLEDGE_BASE_SELECTION_REQUIRED，
+        # accept 记录候选知识库（实际选中的 1-2 个在检索阶段动态确定并回写）。
+        outcome = await service.accept(USER, SESSION, "q", KEY, _hash(SESSION, "q"))
+        assert outcome.replay is None
+        run = session.answer_runs[outcome.run_id]
+        assert run.status == "ACCEPTED"
+        assert set(run.routed_knowledge_base_ids or []) == {KB_A, KB_B}
+        assert len(session.messages) == 2
 
     async def test_missing_and_archived_session_404(self):
         session = FakeSession()

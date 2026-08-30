@@ -69,7 +69,9 @@ class FakeSession(BaseFakeSession):
         if "FROM MESSAGE_SUGGESTIONS" in upper:
             return self._suggestions(params)
         if "FROM KNOWLEDGE_BASES" in upper and "EXISTS" in upper:
-            return self._answerable_kbs()
+            return self._answerable_kbs(entities="KNOWLEDGE_BASES.ID," in upper)
+        if "FROM KNOWLEDGE_BASES" in upper and "ID IN" in upper:
+            return self._kbs_by_ids(params)
         if upper.startswith("INSERT INTO DAILY_USAGE_COUNTERS"):
             return self._ensure_counter(params)
         if "FROM DAILY_USAGE_COUNTERS" in upper:
@@ -175,10 +177,10 @@ class FakeSession(BaseFakeSession):
         rows.sort(key=lambda s: (s.assistant_message_id, s.position))
         return FakeResult(rows)
 
-    def _answerable_kbs(self):
+    def _answerable_kbs(self, *, entities: bool = False):
 
         rows = [
-            kb.id
+            kb
             for kb in sorted(
                 self.knowledge_bases.values(), key=lambda kb: (kb.created_at, kb.id)
             )
@@ -187,6 +189,20 @@ class FakeSession(BaseFakeSession):
                 d.status == "READY" and d.knowledge_base_id == kb.id
                 for d in self.documents.values()
             )
+        ]
+        if entities:
+            return FakeResult(rows)
+        return FakeResult([kb.id for kb in rows])
+
+    def _kbs_by_ids(self, params: dict) -> FakeResult:
+
+        ids = set(self._in_values(params))
+        rows = [
+            kb
+            for kb in sorted(
+                self.knowledge_bases.values(), key=lambda kb: (kb.created_at, kb.id)
+            )
+            if kb.id in ids
         ]
         return FakeResult(rows)
 

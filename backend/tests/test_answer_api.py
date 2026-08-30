@@ -50,7 +50,7 @@ class SessionProvider:
 
 def _settings(**kw) -> Settings:
     base = dict(
-        app_version="1.1.0",
+        app_version="1.2.0",
         jwt_secret_key="s" * 40,
         argon2_time_cost=2,
         argon2_memory_cost_kib=1024,
@@ -198,7 +198,7 @@ class TestPreflightErrors:
         )
         assert res.status_code == 422
 
-    def test_multiple_kbs_409(self, monkeypatch):
+    def test_multiple_kbs_auto_route(self, monkeypatch):
         session = FakeSession()
         client, provider = _client(monkeypatch, session)
         token, user_id = _register(client, session)
@@ -209,11 +209,12 @@ class TestPreflightErrors:
             json={"question": "保修期多久"},
             headers={**_auth(token), "Idempotency-Key": _key()},
         )
-        assert res.status_code == 409
-        assert res.json()["error"]["code"] == "KNOWLEDGE_BASE_SELECTION_REQUIRED"
-        # 未创建消息/run
-        assert len(session.messages) == 0
-        assert len(session.answer_runs) == 0
+        # v1.2 自动路由：多库不再返回 409 KNOWLEDGE_BASE_SELECTION_REQUIRED，
+        # 而是接受请求并进入流式（可能路由到一个或多个库，无证据则兜底）。
+        assert res.status_code == 200
+        # 已创建 user/assistant 消息与 run
+        assert len(session.messages) >= 2
+        assert len(session.answer_runs) >= 1
 
 
 class TestSseFlow:
@@ -235,7 +236,7 @@ class TestSseFlow:
         # 解析 SSE 帧
         events = _parse_sse(res.text)
         assert [e["event"] for e in events] == [
-            "meta", "status", "status", "delta", "sources", "suggestions", "usage", "done",
+            "meta", "status", "route", "status", "delta", "sources", "suggestions", "usage", "done",
         ]
         meta = events[0]
         assert meta["data"]["replayed"] is False
@@ -276,7 +277,7 @@ class TestSseFlow:
         assert res2.status_code == 200
         events2 = _parse_sse(res2.text)
         assert [e["event"] for e in events2] == [
-            "meta", "delta", "sources", "suggestions", "usage", "done",
+            "meta", "route", "delta", "sources", "suggestions", "usage", "done",
         ]
         assert events2[0]["data"]["replayed"] is True
         assert "status" not in [e["event"] for e in events2]
@@ -296,7 +297,7 @@ class TestSseFlow:
         assert res.status_code == 200
         events = _parse_sse(res.text)
         assert [e["event"] for e in events] == [
-            "meta", "status", "delta", "sources", "suggestions", "usage", "done",
+            "meta", "status", "route", "delta", "sources", "suggestions", "usage", "done",
         ]
         assert qwen.calls == 0
         assert events[-1]["data"] == {"status": "fallback", "reason": "no_evidence"}

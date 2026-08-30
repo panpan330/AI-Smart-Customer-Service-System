@@ -205,7 +205,7 @@ flowchart LR
 
 退出条件：OCR 不影响文本 PDF 的稳定路径（文本 PDF 不触发 OCR，单元测试断言 0 次调用）；识别失败可诊断（稳定错误码 + 安全消息，不泄露底层）；引用仍能追溯到原 PDF 页码（页码贯穿 + 混合 PDF 页码引用测试通过）。
 
-### v1.6.0：评测、文档与最终交付
+### v1.6.0：评测、文档与最终交付（已通过 Codex 验收）
 
 范围：完整 RAG 评测、终极挑战设计文档、AI 辅助开发记录、安全扫描、构建测试、Git 历史整理和最终运行演练。
 
@@ -254,7 +254,7 @@ flowchart LR
 
 ## 9. 当前下一步
 
-`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0`、`v1.1.0`、`v1.2.0`、`v1.3.0`、`v1.4.0` 与 `v1.5.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；v1.2.0 采用真实双库联调与人工页面确认；v1.3.0 采用真实最小 MySQL/API/页面联调与人工页面确认；v1.4.0 采用离线压力集替换评测 + 真实模型代表性样例与人工页面确认；v1.5.0 采用真实最小链路：扫描 PDF→OCR→切块→Embedding/Qdrant→提问命中并展示 PDF 页码引用；全新克隆演练由 Codex 在最终提交前另行执行）。下一阶段为 `v1.6.0` 评测、文档与最终交付，尚未开始实现。
+`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0`、`v1.1.0`、`v1.2.0`、`v1.3.0`、`v1.4.0` 与 `v1.5.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；v1.2.0 采用真实双库联调与人工页面确认；v1.3.0 采用真实最小 MySQL/API/页面联调与人工页面确认；v1.4.0 采用离线压力集替换评测 + 真实模型代表性样例与人工页面确认；v1.5.0 采用真实最小链路：扫描 PDF→OCR→切块→Embedding/Qdrant→提问命中并展示 PDF 页码引用；全新克隆演练由 Codex 在最终提交前另行执行）。`v1.6.0` 已由 Reasonix 实现并完成评测（离线生产逻辑契约评测 + 真实样例）、文档同步、完整回归与启动冒烟，并经 Codex 验收通过。下一阶段：前端视觉与体验升级。
 
 1. [x] 数据库实体、索引、ER 关系及状态机。
 2. [x] REST API 和 SSE 事件契约。
@@ -305,3 +305,5 @@ flowchart LR
 47. [x] Codex 依据完整证据完成 `v1.4.0` 最终验收（Evidence Guard Pipeline；验收采用离线压力集替换评测 + 真实模型代表性样例与人工页面确认）。
 48. [x] 基于 Superpowers 流程规划并实现 `v1.5.0`：扫描 PDF OCR（原生文本优先、仅无原生文本层页 OCR、RapidOCR 内嵌按页序合并、页码 1-based 贯穿 Chunk/Qdrant/落库、OCR 缓存与删除闭环、页数/图片尺寸/超时/并发限制、稳定可重试错误码 `failure_stage=OCR`、异步 INDEX Worker 执行上传仍 202、前端失败阶段提示），并同步 `backend/README.md`/`运行指南.md`/`docs/API文档.md`/`docs/AI架构设计.md`/`项目说明.md` 与版本/配置/依赖字段（1.5.0；复用 `document_chunks.page_start/page_end`，无新增迁移）。
 49. [x] Codex 依据完整证据完成 `v1.5.0` 最终验收（扫描 PDF OCR；验收采用真实最小链路：扫描 PDF→OCR→切块→Embedding/Qdrant→提问命中并展示 PDF 页码引用；补充 OCR 缓存删除闭环、`failure_stage=OCR` 与必要文档同步）。
+50. [x] Reasonix 基于 Superpowers 流程实现并验证 `v1.6.0`：评测方法改为**离线生产逻辑契约评测**（复用 `tests/fixtures/retrieval_v060.json` + Fake Embedding/VectorStore/Session 驱动真实 `HybridRetriever`/`router.decide`/`select_evidence`/`build_guard_plan`/`verify_answer`/`SentenceBuffer`，指标由真实生产输出计算，不再按 `expect_document` 空值推导"引用/路由正确"），新增 `tests/evaluation/test_contract_eval.py` 自动锁定固定结果（7 条 query：检索 Top-1 100%、零命中 100%、知识库隔离 100%、RRF 100%、证据 source_no 100%、Guard P1 保留 3、已知/未知引用 100%、路由 single/multi），同步 `docs/RAG评估报告.md`/`docs/DEVELOPMENT_ROADMAP.md`/`AGENTS.md`/`运行指南.md`/`项目说明.md` 与版本字段（1.6.0），并完成后端全量回归 + ruff + mypy + 启动冒烟；评测输出目录 `tests/evaluation/runs/` 加入 `.gitignore`（运行产物不纳管）。
+51. [x] Codex 依据完整证据完成 `v1.6.0` 最终验收（离线生产逻辑契约评测 + 真实模型代表性样例 + 人工页面确认；验收采用真实 Qwen/Embedding/Qdrant/MySQL 链路与最小真实场景，不依赖离线替身指标作为最终质量结论）。

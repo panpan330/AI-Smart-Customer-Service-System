@@ -40,6 +40,9 @@ uploads/
 mysql_data/
 qdrant_storage/
 
+# v1.6 RAG 评测临时产物（不纳入版本库）
+backend/tests/evaluation/runs/
+
 # Temporary files
 *.tmp
 *.log

@@ -1,4 +1,6 @@
-# AI Customer Service — Frontend (v0.7.0)
+# AI Customer Service — Frontend (v1.6.0)
+
+v1.6.0 前端（本版：配合 v1.6 交付文档，无新业务界面；当前为 v1.5.0 扫描 PDF OCR 之后的前端：文档失败提示显示失败阶段（如 `[OCR]`/`[PARSE]`），保留重试与带确认的幂等删除入口）。此前已具备：Evidence Guard 触发信息（`guard` 事件与引用渲染）、意图标签与可点击追问建议、自动路由所使用的知识库展示、剩余配额显示、多轮上下文的引用快照渲染、管理后台（指标概览 + 日均折线、会话列表 + 详情、反馈列表）与管理员侧栏入口、流式回答草稿与结构化来源展示。
 
 v0.7.0 前端：会话工作区新增提问输入框（≤500 字、Enter 发送）、流式回答草稿与结构化来源展示；`src/api/answer-stream.ts` 帧安全 SSE 解析（UTF-8 任意分片、ping、单终止）；生成中禁止同会话二次发送；错误安全展示（AbortError 不伪装服务端错误）；切换会话/退出时中止流。上传成功文案保持"已接收，等待后台索引完成"，真实索引由后端 Worker 异步完成（v0.6 已接入 Qdrant 原生 BM25 + Dense 混合索引与查询侧 query-role Embedding），列表/详情可刷新看到 `ready`、`chunk_count` 与 `indexed_at`。
 

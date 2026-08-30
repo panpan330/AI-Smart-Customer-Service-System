@@ -260,3 +260,79 @@ export interface RetryDocumentResponse {
   document: UploadDocument
   job: UploadJob
 }
+
+// ---- v1.3 admin console types ----
+
+export interface MaskedUser {
+  user_id: string
+  account: string | null
+}
+
+export interface AdminSessionItem {
+  id: string
+  title: string
+  status: string
+  user: MaskedUser
+  message_count: number
+  intent: string | null
+  has_dislike: boolean
+  last_message_at: string | null
+  created_at: string
+}
+
+export interface AdminSessionListEnvelope {
+  data: { items: AdminSessionItem[] }
+  meta: PaginationMeta
+  request_id: string
+}
+
+export interface AdminFeedbackItem {
+  id: string
+  user: MaskedUser
+  session_id: string
+  rating: 'like' | 'dislike'
+  comment: string | null
+  question_summary: string | null
+  answer_summary: string | null
+  citation_count: number
+  created_at: string
+}
+
+export interface AdminFeedbackListEnvelope {
+  data: { items: AdminFeedbackItem[] }
+  meta: PaginationMeta
+  request_id: string
+}
+
+export interface AdminMetricsOverview {
+  accepted_questions: number
+  completed_answers: number
+  fallback_answers: number
+  failed_answers: number
+  fallback_rate: number
+  positive_feedback: number
+  negative_feedback: number
+  average_first_token_latency_ms: number
+}
+
+export interface AdminMetricsOverviewEnvelope {
+  data: AdminMetricsOverview
+  request_id: string
+}
+
+export interface AdminDailyItem {
+  date: string
+  accepted_questions: number
+  completed_answers: number
+  fallback_answers: number
+  failed_answers: number
+}
+
+export interface AdminMetricsDailyEnvelope {
+  data: { timezone: string; items: AdminDailyItem[] }
+  request_id: string
+}
+
+export interface AdminSessionDetail extends SessionDetail {
+  user: MaskedUser
+}

@@ -911,6 +911,14 @@ sequenceDiagram
 
 日期范围默认最近 30 天，最长 366 天。
 
+### 10.5 权限、脱敏与口径说明（已实现）
+
+- 权限：本组接口仅允许 `role == ADMIN` 且 `status == ACTIVE` 的用户访问（`get_current_admin`）。普通且活跃的用户在**查询数据前**即返回 `403 FORBIDDEN`；对不存在的会话等 UUID 同样返回 403，而非 404/409，避免通过差异响应探测管理数据。未登录/Token 失效返回 401。
+- 脱敏：用户标识一律脱敏返回（邮箱 `a***@domain`、手机 `138****34`）；接口/日志/前端不暴露密码、Token、Prompt、连接串或完整敏感标识。
+- 统计口径：均以 `answer_runs.started_at` 的 Asia/Shanghai（固定 UTC+8）日期为“提问日”；`accepted_questions/completed_answers/fallback_answers/failed_answers` 按 answer-run 状态统计；`fallback_rate = fallback / accepted`（accepted 为 0 时为 0）；`positive/negative_feedback` 按 `message_feedback.rating`（1/-1）计数；`average_first_token_latency_ms` 取范围内非空首 Token 延迟的均值（completed 运行才有）。overview/daily 直接聚合现有 `answer_runs`/`message_feedback` 事实表，未新增统计汇总表；日期范围默认最近 30 天、最长 366 天，无数据日期补 0。
+- 会话详情与消息：`GET /api/v1/admin/sessions/{session_id}` 返回脱敏会话详情，`GET /api/v1/admin/sessions/{session_id}/messages?after_sequence_no=&limit=` 返回该会话完整消息记录（含引用/建议/反馈），两者均走管理员权限分支并写入审计日志（未新增审计表）。
+- 分页：会话/反馈列表使用 `page` / `page_size`（默认 20，最大 100）+ `meta.total / meta.total_pages`，并支持日期、意图、含踩、评分等筛选；采用聚合查询避免明显 N+1。
+
 ## 11. HTTP 状态码与错误码
 
 | HTTP | 错误码 | 可重试 | 说明 |

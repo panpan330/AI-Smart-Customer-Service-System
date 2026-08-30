@@ -185,11 +185,11 @@ flowchart LR
 
 退出条件：跨知识库问题不会静默漏检；路由决策可观察；错误路由和多库相关问题有评测。
 
-### v1.3.0：管理后台
+### v1.3.0：管理后台（已实现）
 
 范围：管理员权限、全量会话查询、反馈统计、日均问答量折线图和必要的用户信息脱敏。
 
-退出条件：普通用户无法访问管理数据；统计口径与时区明确；图表数据接口有测试。
+已实现：`GET /api/v1/admin/sessions`、`GET /api/v1/admin/feedback`、`GET /api/v1/admin/metrics/overview`、`GET /api/v1/admin/metrics/questions/daily` 四个管理接口，外加管理员查看具体会话（脱敏详情）与完整消息记录分支；仅 ACTIVE ADMIN（`get_current_admin` 校验 `role == ADMIN` 且 `status == ACTIVE`），普通/非活跃用户在查询数据前即被 `403 FORBIDDEN` 拒绝（对不同 UUID 不产生差异响应，无法探测资源）；用户信息脱敏（邮箱 `a***@domain`、手机 `138****34`），不暴露密码/Token/Prompt/连接串；统计直接聚合现有 `answer_runs`/`message_feedback` 事实表，未新增统计汇总表；统一使用 Asia/Shanghai（固定 UTC+8）日期口径（默认最近 30 天、最长 366 天、无数据日期补 0）；overview 给出明确计算口径（`accepted/completed/fallback/failed` 按 answer-run 状态、`fallback_rate = fallback / accepted`、`positive/negative_feedback` 按评分计数、`average_first_token_latency_ms` 取非空首 Token 延迟均值）；会话/反馈列表使用稳定分页（`page`/`page_size` + PaginationMeta）与日期/意图/含踩/评分筛选，并使用聚合查询避免明显 N+1；管理员操作写入审计日志（未新增审计表）；新增 4 个前端管理页面（指标概览 + 日均折线、会话列表 + 详情含完整消息、反馈列表），从侧栏管理员入口可达。**严格 RAG 边界不变**，配额/路由/SSE/引用/建议行为未改动。退出条件（普通用户无法访问管理数据；统计口径与时区明确；图表数据接口有测试）均已满足。
 
 ### v1.4.0：Evidence Guard Pipeline
 
@@ -252,7 +252,7 @@ flowchart LR
 
 ## 9. 当前下一步
 
-`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0`、`v1.1.0` 与 `v1.2.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；v1.2.0 采用真实双库联调与人工页面确认；全新克隆演练由 Codex 在最终提交前另行执行）。下一阶段为 `v1.3.0` 规划，尚未开始实现。
+`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0`、`v1.1.0`、`v1.2.0` 与 `v1.3.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；v1.2.0 采用真实双库联调与人工页面确认；v1.3.0 采用真实最小 MySQL/API/页面联调与人工页面确认；全新克隆演练由 Codex 在最终提交前另行执行）。下一阶段为 `v1.4.0` 规划，尚未开始实现。
 
 1. [x] 数据库实体、索引、ER 关系及状态机。
 2. [x] REST API 和 SSE 事件契约。
@@ -297,3 +297,5 @@ flowchart LR
 41. [x] 基于 Superpowers 流程规划 `v1.2.0`：自动知识库路由（多库时后端自动选 1–2 个最相关库，不再返回 `KNOWLEDGE_BASE_SELECTION_REQUIRED`），复用 `QWEN_AUX_MODEL`、保持严格 RAG、控制成本；边界（不实现管理统计/完整 Evidence Guard/OCR/多模态）。
 42. [x] 实现 `v1.2.0`：路由评估（`routing_keywords` 命中 + `name/description` 词法重叠 + 一次联合 Dense 探测最高分，query 向量仅生成一次复用）、联合过滤一次完整 Dense+BM25 检索（全局 RRF/去重/Top-K/Evidence Gate，source_no 跨库连续）、首选库无证据一次受限扩展、`answer_runs.routed_knowledge_base_ids` 回写 + SSE `route` 事件（策略+库名）+ 重放/历史一致、前端展示使用知识库；补齐路由评测样本测试、多库集成测试、真实双库联调并与 `docs/API文档.md`/`docs/数据库设计.md` 同步。v1.2 无新增迁移（复用现有 `routed_knowledge_base_ids` 列）。
 43. [x] Codex 依据完整证据完成 `v1.2.0` 最终验收（自动知识库路由；验收采用真实双库联调与人工页面确认）。
+44. [x] 基于 Superpowers 流程规划并实现 `v1.3.0`：管理后台（4 个管理接口 + 管理员查看会话/消息分支），仅 ACTIVE ADMIN 访问且普通/非活跃用户在查询数据前即被 403 拒绝（无法差异探测），用户信息脱敏（邮箱/手机），统计聚合现有 `answer_runs`/`message_feedback` 事实表（不新增统计表），Asia/Shanghai（固定 UTC+8）日期口径（默认 30 天、最长 366 天、无数据补 0），overview 明确计算口径（`fallback_rate = fallback / accepted`、首 Token 延迟取非空均值），稳定分页/筛选、聚合查询避免 N+1、审计日志；新增前端 4 个管理页面（指标概览 + 日均折线、会话列表 + 详情含完整消息、反馈列表）+ 侧栏管理员入口；补齐单元/组装/权限/前端错误空态测试，真实最小 MySQL/API/页面联调，并同步 `docs/API文档.md` 与版本字段（1.3.0；v1.3 无新增迁移/统计表，`docs/数据库设计.md` 不变）。
+45. [x] Codex 依据完整证据完成 `v1.3.0` 最终验收（管理后台；验收采用真实最小 MySQL/API/页面联调与人工页面确认）。

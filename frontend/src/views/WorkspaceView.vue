@@ -294,6 +294,24 @@ onMounted(() => {
       </div>
 
       <footer class="sidebar-footer">
+        <div
+          v-if="auth.user.value?.role === 'admin'"
+          class="admin-nav"
+          data-test="admin-nav"
+        >
+          <button class="btn" @click="router.push('/admin/metrics')">
+            指标概览
+          </button>
+          <button class="btn" @click="router.push('/admin/sessions')">
+            会话列表
+          </button>
+          <button class="btn" @click="router.push('/admin/feedback')">
+            反馈列表
+          </button>
+          <button class="btn" @click="router.push('/admin/knowledge-bases')">
+            知识库管理
+          </button>
+        </div>
         <button class="btn" data-test="status-link" @click="router.push('/status')">
           系统状态
         </button>
@@ -709,6 +727,15 @@ onMounted(() => {
 .sidebar-footer {
   padding: 12px;
   border-top: 1px solid #e2e8f0;
+}
+.admin-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.admin-nav .btn {
+  width: 100%;
 }
 .history {
   flex: 1;

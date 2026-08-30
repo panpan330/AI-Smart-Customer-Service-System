@@ -107,14 +107,40 @@ class ConversationService:
         session = await self._repo.get_session(user_id, session_id)
         if session is None:
             raise SessionNotFoundError()
+        return await self._page_messages(
+            session_id, after_sequence_no, limit, feedback_user_id=user_id
+        )
+
+    async def list_messages_for_admin(
+        self, session_id: str, after_sequence_no: int, limit: int
+    ) -> MessagePageData:
+        """Admin branch: no per-user ownership check (access is already gated
+        by the ``get_current_admin`` dependency)."""
+        return await self._page_messages(
+            session_id, after_sequence_no, limit, feedback_user_id=None
+        )
+
+    async def _page_messages(
+        self,
+        session_id: str,
+        after_sequence_no: int,
+        limit: int,
+        *,
+        feedback_user_id: str | None,
+    ) -> MessagePageData:
         rows = await self._repo.list_messages_after(
             session_id, after_sequence_no, limit + 1
         )
         has_more = len(rows) > limit
         page_rows = rows[:limit]
-        feedbacks = await self._repo.feedback_for_messages(
-            user_id, [m.id for m in page_rows]
-        )
+        if feedback_user_id is not None:
+            feedbacks = await self._repo.feedback_for_messages(
+                feedback_user_id, [m.id for m in page_rows]
+            )
+        else:
+            feedbacks = await self._repo.feedback_for_messages_any(
+                [m.id for m in page_rows]
+            )
         assistant_ids = [m.id for m in page_rows if m.role == "ASSISTANT"]
         from app.repositories.answer_repository import AnswerRepository
 

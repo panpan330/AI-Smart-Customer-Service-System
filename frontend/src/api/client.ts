@@ -1,5 +1,10 @@
 import { API_BASE_URL } from './health'
 import type {
+  AdminFeedbackListEnvelope,
+  AdminMetricsDailyEnvelope,
+  AdminMetricsOverviewEnvelope,
+  AdminSessionDetail,
+  AdminSessionListEnvelope,
   DeleteDocumentResponse,
   DocumentDetail,
   DocumentListEnvelope,
@@ -303,4 +308,107 @@ export async function deleteDocument(
     { method: 'DELETE', token, signal },
   )
   return result ?? null
+}
+
+// ---- v1.3 admin console API ----
+
+export interface ListAdminSessionsParams {
+  page?: number
+  page_size?: number
+  date_from?: string
+  date_to?: string
+  intent?: string
+  has_dislike?: boolean
+}
+
+export async function listAdminSessions(
+  params: ListAdminSessionsParams,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<AdminSessionListEnvelope> {
+  const query = new URLSearchParams()
+  if (params.page !== undefined) query.set('page', String(params.page))
+  if (params.page_size !== undefined) query.set('page_size', String(params.page_size))
+  if (params.date_from !== undefined) query.set('date_from', params.date_from)
+  if (params.date_to !== undefined) query.set('date_to', params.date_to)
+  if (params.intent !== undefined) query.set('intent', params.intent)
+  if (params.has_dislike !== undefined) query.set('has_dislike', String(params.has_dislike))
+  const qs = query.toString()
+  return apiRequest<AdminSessionListEnvelope>(
+    `/api/v1/admin/sessions${qs ? `?${qs}` : ''}`,
+    { token, signal },
+    true,
+  )
+}
+
+export async function listAdminFeedback(
+  params: { page?: number; page_size?: number; rating?: string; date_from?: string; date_to?: string },
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<AdminFeedbackListEnvelope> {
+  const query = new URLSearchParams()
+  if (params.page !== undefined) query.set('page', String(params.page))
+  if (params.page_size !== undefined) query.set('page_size', String(params.page_size))
+  if (params.rating !== undefined) query.set('rating', params.rating)
+  if (params.date_from !== undefined) query.set('date_from', params.date_from)
+  if (params.date_to !== undefined) query.set('date_to', params.date_to)
+  const qs = query.toString()
+  return apiRequest<AdminFeedbackListEnvelope>(
+    `/api/v1/admin/feedback${qs ? `?${qs}` : ''}`,
+    { token, signal },
+    true,
+  )
+}
+
+export async function getAdminMetricsOverview(
+  params: { date_from?: string; date_to?: string },
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<AdminMetricsOverviewEnvelope> {
+  const query = new URLSearchParams()
+  if (params.date_from !== undefined) query.set('date_from', params.date_from)
+  if (params.date_to !== undefined) query.set('date_to', params.date_to)
+  const qs = query.toString()
+  return apiRequest<AdminMetricsOverviewEnvelope>(
+    `/api/v1/admin/metrics/overview${qs ? `?${qs}` : ''}`,
+    { token, signal },
+    true,
+  )
+}
+
+export async function getAdminMetricsDaily(
+  params: { date_from?: string; date_to?: string },
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<AdminMetricsDailyEnvelope> {
+  const query = new URLSearchParams()
+  if (params.date_from !== undefined) query.set('date_from', params.date_from)
+  if (params.date_to !== undefined) query.set('date_to', params.date_to)
+  const qs = query.toString()
+  return apiRequest<AdminMetricsDailyEnvelope>(
+    `/api/v1/admin/metrics/questions/daily${qs ? `?${qs}` : ''}`,
+    { token, signal },
+    true,
+  )
+}
+
+export async function getAdminSessionDetail(
+  sessionId: string,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<AdminSessionDetail> {
+  return apiRequest<AdminSessionDetail>(`/api/v1/admin/sessions/${sessionId}`, { token, signal })
+}
+
+export async function getAdminSessionMessages(
+  sessionId: string,
+  params: { after_sequence_no?: number; limit?: number },
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<MessagePage> {
+  const query = new URLSearchParams()
+  if (params.after_sequence_no !== undefined) query.set('after_sequence_no', String(params.after_sequence_no))
+  if (params.limit !== undefined) query.set('limit', String(params.limit))
+  const qs = query.toString()
+  return apiRequest<MessagePage>(`/api/v1/admin/sessions/${sessionId}/messages${qs ? `?${qs}` : ''}`, { token, signal })
 }

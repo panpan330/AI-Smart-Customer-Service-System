@@ -228,3 +228,18 @@ class ConversationRepository:
             fb.assistant_message_id: fb
             for fb in result.scalars().all()
         }
+
+    async def feedback_for_messages_any(
+        self, message_ids: list[str]
+    ) -> dict[str, MessageFeedback]:
+        """Admin history read: join every user's feedback (no owner filter)."""
+        if not message_ids:
+            return {}
+        stmt = select(MessageFeedback).where(
+            MessageFeedback.assistant_message_id.in_(message_ids)
+        )
+        result = await self._session.execute(stmt)
+        return {
+            fb.assistant_message_id: fb
+            for fb in result.scalars().all()
+        }

@@ -38,6 +38,30 @@ export const router = createRouter({
       meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
+      path: '/admin/metrics',
+      name: 'admin-metrics',
+      component: () => import('../views/AdminMetricsView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
+    {
+      path: '/admin/sessions',
+      name: 'admin-sessions',
+      component: () => import('../views/AdminSessionsView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
+    {
+      path: '/admin/feedback',
+      name: 'admin-feedback',
+      component: () => import('../views/AdminFeedbackView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
+    {
+      path: '/admin/sessions/:session_id',
+      name: 'admin-session-detail',
+      component: () => import('../views/AdminSessionDetailView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
+    {
       path: '/',
       name: 'workspace',
       component: () => import('../views/WorkspaceView.vue'),

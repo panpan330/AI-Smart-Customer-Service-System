@@ -17,3 +17,6 @@ class ChunkSpec:
     segment_type: str
     heading_path: tuple[str, ...]
     segment_no: int = 0
+    # 1-based PDF page range covered by this chunk; None for TXT/Markdown.
+    page_start: int | None = None
+    page_end: int | None = None

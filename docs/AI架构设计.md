@@ -178,10 +178,13 @@ flowchart LR
 
 #### PDF
 
-- 核心版本使用 PyMuPDF 提取文本块，并保存起止页码。
+- **原生文本优先（v1.5）**：pypdf 逐页提取文本；有原生文本层的页面走快速路径，不初始化/不调用 OCR（TXT/MD/文本 PDF 同理），保证稳定性与性能。
+- **仅 OCR 无文本层页（v1.5）**：纯扫描/混合 PDF 中无有效文本层的页面，由异步 INDEX Worker 按原页序对缺失页执行 OCR（RapidOCR 内嵌：`rapidocr` + onnxruntime/CPU，模型随 wheel 离线分发、运行时不联网下载；实例懒加载并复用；受限线程池设并发/超时/页数/图片尺寸限制），OCR 结果按 `content_hash`+页码+引擎+版本+语言+配置签名缓存。
+- **页码映射（v1.5）**：每页面以 1-based `page_start/page_end` 贯穿 `Segment`→`ChunkSpec`→`ParsedChunk`→Qdrant payload→`document_chunks.page_start/page_end`，引用可追溯原 PDF 页码。
+- **Worker 链路（v1.5）**：上传 POST 仍即时返回 202；解析+OCR 在 `IndexDocumentHandler` 经 `asyncio.to_thread` 包裹、OCR 在受限线程池执行，不阻塞事件循环；OCR 失败统一 `failure_stage=OCR`（稳定可重试错误码），文档删除时按 `content_hash` 精确清理 OCR 缓存。
 - 清理重复页眉页脚，但必须通过重复模式识别，不能无条件删除每页首尾行。
-- 文本字符过少或页面主要为图片时返回 `OCR_REQUIRED`，不把空文本标记为就绪。
-- 扫描件 OCR 在 v1.5.0 加入；OCR 后仍沿用同一 Chunk 和引用模型。
+- 文本字符过少或页面主要为图片时返回 `OCR_REQUIRED`/进入 OCR 分支，不把空文本标记为就绪。
+- 扫描件 OCR 在 v1.5.0 加入；OCR 后仍沿用同一 Chunk 和引用模型，不使用多模态 LLM。
 
 ### 4.3 清洗规则
 

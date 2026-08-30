@@ -16,3 +16,7 @@ phonenumbers==9.0.38
 python-multipart==0.0.21
 # PDF 文本提取（v0.9）；纯 Python，无系统依赖
 pypdf==6.16.2
+# 扫描 PDF OCR（v1.5）：rapidocr（onnxruntime/CPU）+ 渲染。固定版本，模型随包离线分发。
+rapidocr==3.9.2
+onnxruntime==1.29.0
+pymupdf==1.28.2

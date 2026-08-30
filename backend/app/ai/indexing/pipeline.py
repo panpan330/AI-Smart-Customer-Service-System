@@ -27,18 +27,26 @@ from app.ai.parsing import (
     parse_pdf,
     parse_txt,
 )
+from app.ai.parsing.ocr import OcrService
 
 SOURCE_TYPE_BY_EXTENSION = {".txt": "txt", ".md": "markdown", ".pdf": "pdf"}
 
 
 class ChunkPipelineError(Exception):
-    """Permanent pipeline failure carrying a safe failure stage/code."""
+    """Pipeline failure carrying a safe failure stage/code.
 
-    def __init__(self, stage: str, code: str, safe_message: str) -> None:
+    ``retryable`` marks transient OCR/engine conditions so the worker can retry
+    the job instead of failing it permanently. Defaults to False (permanent).
+    """
+
+    def __init__(
+        self, stage: str, code: str, safe_message: str, retryable: bool = False
+    ) -> None:
         super().__init__(safe_message)
         self.stage = stage
         self.code = code
         self.safe_message = safe_message
+        self.retryable = retryable
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,8 @@ class ParsedChunk:
     segment_type: str
     metadata_json: dict[str, Any]
     vector: list[float] | None = field(default=None, compare=False)
+    page_start: int | None = None
+    page_end: int | None = None
 
 
 def _chunk_metadata(
@@ -68,12 +78,12 @@ def _chunk_metadata(
 
 
 def parse_document_text(
-    raw_bytes: bytes, source_type: str
+    raw_bytes: bytes, source_type: str, ocr: OcrService | None = None
 ) -> ParsedDocument:
     """Decode + normalize + structure parse; raises ChunkPipelineError(PARSE)."""
     if source_type == "pdf":
         # PDF 为二进制，不走文本 decode；pdf_parser 内部负责 PARSE 失败映射
-        return parse_pdf(raw_bytes)
+        return parse_pdf(raw_bytes, ocr=ocr)
     try:
         text = decode_document_bytes(raw_bytes)
     except ParseError as exc:
@@ -96,9 +106,10 @@ def build_chunks(
     chunk_max: int,
     chunk_min: int,
     chunk_overlap: int,
+    ocr: OcrService | None = None,
 ) -> list[ParsedChunk]:
     """Full deterministic pipeline for one document; stable IDs via UUIDv5."""
-    parsed = parse_document_text(raw_bytes, source_type)
+    parsed = parse_document_text(raw_bytes, source_type, ocr=ocr)
     specs = chunk_document(
         parsed,
         target=chunk_target,
@@ -128,6 +139,8 @@ def build_chunks(
                 metadata_json=_chunk_metadata(
                     source_type, spec.segment_type, spec.heading_path
                 ),
+                page_start=spec.page_start,
+                page_end=spec.page_end,
             )
         )
     return chunks

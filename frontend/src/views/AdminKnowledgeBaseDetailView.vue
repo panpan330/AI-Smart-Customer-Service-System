@@ -299,7 +299,9 @@ onUnmounted(() => {
                 v-if="doc.status === 'failed' && doc.error?.message"
                 class="fail-hint"
                 data-test="doc-fail-hint"
-                >{{ doc.error.message }}</span
+                >{{ doc.failure_stage ? `[${doc.failure_stage}] ` : '' }}{{
+                  doc.error.message
+                }}</span
               >
             </td>
             <td>{{ doc.chunk_count }}</td>

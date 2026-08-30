@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "AI Customer Service"
-    app_version: str = "1.4.0"
+    app_version: str = "1.5.0"
     app_env: str = "development"
     log_level: str = "INFO"
     backend_host: str = "127.0.0.1"
@@ -148,6 +148,25 @@ class Settings(BaseSettings):
     # Document storage (v0.4 knowledge base)
     document_storage_root: str = "storage/documents"
     max_upload_size_mb: int = Field(default=20, ge=1, le=100)
+
+    # OCR (v1.5 scanned PDF) -- RapidOCR offline engine, worker thread pool.
+    # Enabled only for PDF pages that yield no native text; TXT/MD/text-PDF
+    # never initialize or call the OCR engine.
+    ocr_enabled: bool = Field(default=True)
+    ocr_engine: str = "rapidocr"
+    ocr_engine_version: str = "3.9.2"
+    ocr_lang: str = "ch"
+    ocr_max_pages: int = Field(default=100, ge=1, le=1000)
+    ocr_max_image_side: int = Field(default=4000, ge=200, le=12000)
+    ocr_max_image_pixels: int = Field(default=4000000, ge=100000, le=25000000)
+    ocr_dpi: int = Field(default=200, ge=96, le=600)
+    ocr_worker_threads: int = Field(default=2, ge=1, le=8)
+    ocr_timeout_seconds: float = Field(default=30.0, gt=0)
+    ocr_cache_dir: str = "storage/ocr_cache"
+    # Below this average recognition confidence a page is treated as low
+    # quality ("OCR_LOW_QUALITY") rather than a hard failure.
+    ocr_min_confidence: float = Field(default=0.4, ge=0.0, le=1.0)
+    ocr_model_base: str = ""  # optional bundled override; empty = rapidocr builtin
 
     # Document job worker (v0.4)
     document_job_max_attempts: int = Field(default=3, ge=1, le=10)

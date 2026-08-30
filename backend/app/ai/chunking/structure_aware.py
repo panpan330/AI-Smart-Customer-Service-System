@@ -31,6 +31,8 @@ class _Piece:
     heading: str | None
     header: str | None
     body: str
+    page_start: int | None = None
+    page_end: int | None = None
 
 
 def _split_long_text(text: str, target: int, maximum: int, overlap: int) -> list[str]:
@@ -113,12 +115,30 @@ def _pieces_for_segment(
         body_max = max(1, maximum - (len(header) + 1 if header else 0))
         bodies = _split_long_text(body, min(target, body_max), body_max, overlap)
         return [
-            _Piece(segment_no, "table", segment.heading_path, heading, header, b)
+            _Piece(
+                segment_no,
+                "table",
+                segment.heading_path,
+                heading,
+                header,
+                b,
+                segment.page_start,
+                segment.page_end,
+            )
             for b in bodies
         ]
     bodies = _split_long_text(segment.text, target, maximum, overlap)
     return [
-        _Piece(segment_no, segment.segment_type, segment.heading_path, heading, None, b)
+        _Piece(
+            segment_no,
+            segment.segment_type,
+            segment.heading_path,
+            heading,
+            None,
+            b,
+            segment.page_start,
+            segment.page_end,
+        )
         for b in bodies
     ]
 
@@ -168,6 +188,8 @@ def chunk_document(
                 last.heading,
                 last.header,
                 last.body + "\n" + piece.body,
+                last.page_start if last.page_start is not None else piece.page_start,
+                piece.page_end if piece.page_end is not None else last.page_end,
             )
             continue
         merged.append(piece)
@@ -183,6 +205,8 @@ def chunk_document(
                 segment_type=piece.segment_type,
                 heading_path=piece.heading_path,
                 segment_no=piece.segment_no,
+                page_start=piece.page_start,
+                page_end=piece.page_end,
             )
         )
     return specs

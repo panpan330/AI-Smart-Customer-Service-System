@@ -367,7 +367,23 @@ class DocumentWorker:
             await self._complete_delete(
                 session, job_repo, job, locked_doc, now
             )
+        was_delete_success = (
+            job.operation != "INDEX" and locked_doc.status == "DELETED"
+        )
+        content_hash = locked_doc.content_hash if was_delete_success else None
         await session.commit()
+        # 提交成功后按 content_hash 精确清理 OCR 缓存（幂等、不阻断、不影响他文档）
+        if was_delete_success and content_hash:
+            self._cleanup_ocr_cache(content_hash)
+
+    def _cleanup_ocr_cache(self, content_hash: str) -> None:
+        try:
+            from app.ai.parsing.ocr import OcrCache
+
+            OcrCache(self._settings.ocr_cache_dir).delete_by_content_hash(content_hash)
+        except Exception:
+            # 失败不阻断；仅记录类型，不泄漏 content_hash
+            logger.warning("ocr cache cleanup failed: exception_type=%s", type(Exception).__name__)
 
     async def _complete_index(
         self,
@@ -526,8 +542,8 @@ def _chunk_row(
         index_version_id=index_version_id,
         chunk_index=chunk.chunk_index,
         heading=chunk.heading,
-        page_start=None,
-        page_end=None,
+        page_start=chunk.page_start,
+        page_end=chunk.page_end,
         content=chunk.content,
         content_hash=chunk.content_hash,
         char_count=chunk.char_count,

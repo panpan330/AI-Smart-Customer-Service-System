@@ -20,6 +20,8 @@ re-lock is the hard fence that can never write READY/SUCCEEDED without the
 lease.
 """
 
+import asyncio
+import hashlib
 import logging
 from typing import Any
 
@@ -37,6 +39,7 @@ from app.ai.indexing.pipeline import (
     ParsedChunk,
     build_chunks,
 )
+from app.ai.parsing.ocr import OcrCache, OcrService, RapidOcrEngine
 from app.ai.providers.embedding import (
     DashScopeEmbeddingProvider,
     EmbeddingError,
@@ -106,10 +109,18 @@ class IndexDocumentHandler:
             raw_bytes = await self._read_source(document)
             await self._check_ownership(ctx, heartbeat)
 
-            # 2. 解析、清洗、切块（确定性；解析/切块失败为永久 PARSE/CHUNK）
+            # 2. 解析、清洗、切块（确定性；解析/切块失败为永久 PARSE/CHUNK，
+            #    OCR 可重试错误按 retryable 分流）。OCR 只在 PDF 且开启时注入，
+            #    且仅在存在无文本页时才真正加载/调用引擎。
             source_type = SOURCE_TYPE_BY_EXTENSION.get(document.file_extension, "txt")
+            ocr = (
+                self._build_ocr()
+                if source_type == "pdf" and self._settings.ocr_enabled
+                else None
+            )
             try:
-                chunks = build_chunks(
+                chunks = await asyncio.to_thread(
+                    build_chunks,
                     document_id=document.id,
                     raw_bytes=raw_bytes,
                     source_type=source_type,
@@ -118,8 +129,13 @@ class IndexDocumentHandler:
                     chunk_max=self._settings.document_chunk_max_chars,
                     chunk_min=self._settings.document_chunk_min_chars,
                     chunk_overlap=self._settings.document_chunk_overlap_chars,
+                    ocr=ocr,
                 )
             except ChunkPipelineError as exc:
+                if exc.retryable:
+                    raise RetryableJobError(
+                        exc.code, exc.safe_message, stage=exc.stage
+                    ) from exc
                 raise PermanentJobError(exc.code, exc.safe_message, stage=exc.stage) from exc
             await self._check_ownership(ctx, heartbeat)
 
@@ -143,6 +159,37 @@ class IndexDocumentHandler:
             await heartbeat.stop()
 
     # ---- steps ----
+
+    def _build_ocr(self) -> OcrService:
+        s = self._settings
+        return OcrService(
+            engine=RapidOcrEngine.instance(),
+            cache=OcrCache(s.ocr_cache_dir),
+            lang=s.ocr_lang,
+            max_pages=s.ocr_max_pages,
+            max_image_side=s.ocr_max_image_side,
+            max_image_pixels=s.ocr_max_image_pixels,
+            dpi=s.ocr_dpi,
+            worker_threads=s.ocr_worker_threads,
+            timeout_seconds=s.ocr_timeout_seconds,
+            config_signature=self._ocr_config_signature(),
+        )
+
+    def _ocr_config_signature(self) -> str:
+        s = self._settings
+        raw = "\0".join(
+            [
+                s.ocr_engine,
+                s.ocr_engine_version,
+                s.ocr_lang,
+                str(s.ocr_max_image_side),
+                str(s.ocr_max_image_pixels),
+                str(s.ocr_dpi),
+                str(s.ocr_timeout_seconds),
+                str(s.ocr_min_confidence),
+            ]
+        )
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     async def _read_source(self, document: Document) -> bytes:
         try:

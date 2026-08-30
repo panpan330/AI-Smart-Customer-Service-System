@@ -1,4 +1,6 @@
-# AI Customer Service — Backend (v0.9.0)
+# AI Customer Service — Backend (v1.5.0)
+
+v1.5.0 后端：在 v1.4 Evidence Guard Pipeline 之上新增扫描 PDF OCR。`.pdf` 上传经 `%PDF-` 文件头校验；有原生文本层的页面走快速路径（pypdf 逐页提取，不触碰 OCR）；**无原生文本层的页面**（纯扫描/混合 PDF）由异步 INDEX Worker 按原页序对缺失页执行 OCR（RapidOCR 内嵌：`rapidocr` + onnxruntime/CPU，模型随 wheel 离线分发、运行时不联网下载，实例懒加载并复用），并在受限线程池内做并发/超时/页数/图片尺寸限制。每页 1-based `page_start`/`page_end` 从 parsing 贯穿 `ChunkSpec`/`ParsedChunk` → Qdrant payload → `document_chunks.page_start/page_end`，引用可追溯原页码。OCR 结果缓存（键含内容 `content_hash`+页码+引擎+版本+语言+配置签名，git-ignored `OCR_CACHE_DIR`），文档删除时按 `content_hash` 精确清理。OCR 相关失败统一 `failure_stage=OCR`（`OCR_UNAVAILABLE/OCR_TIMEOUT/OCR_SERVICE_FAILED/OCR_PAGE_CORRUPT/OCR_PAGE_LIMIT/OCR_IMAGE_LIMIT/OCR_LOW_QUALITY`，不暴露底层命令/路径/服务地址；`OCR_TIMEOUT`/`OCR_SERVICE_FAILED` 可重试），未启用 OCR 时扫描 PDF 仍走 `PDF_NO_TEXT`（`failure_stage=PARSE`）。前端文档失败提示新增失败阶段（如 `[OCR]`）并保留重试入口。
 
 v0.9.0 后端：在 v0.8 多轮/改写/配额之上新增文本型 PDF 支持（`.pdf` 上传经 `%PDF-` 文件头校验、pypdf 文本提取、复用既有切块/Embedding/Qdrant 混合索引链路；扫描型/无文本层 PDF 走安全 `PARSE` 失败 `error_code=PDF_NO_TEXT`，加密、损坏或无法读取的 PDF 走 `PDF_PARSE_FAILED`，均 `failure_stage=PARSE`，不暴露底层异常，不实现 OCR）、仓库内置示例知识文档（`backend/seed/` 三篇）与幂等初始化命令 `python -m app.cli.init --admin-user-id <uuid>`（按 content_hash 幂等：READY 跳过、PROCESSING 复用等待、FAILED 复用重试；重复执行不新增知识库/文档/任务/向量，只处理与等待本次 seed 文档）。文档列表新增 `failure_stage`/`error` 可空字段用于前端失败提示。
 
@@ -26,6 +28,16 @@ cd backend
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements-dev.txt
 ```
+
+## OCR（v1.5）
+
+扫描 PDF OCR 依赖 `rapidocr`、`onnxruntime`（CPU）与 `pymupdf`，已随 `requirements.txt` 固定（`rapidocr==3.9.2`、`onnxruntime==1.29.0`、`pymupdf==1.28.2`）；OCR 模型随 `rapidocr` wheel 离线分发，运行时不联网下载。安装后验证环境：
+
+```powershell
+.\.venv\Scripts\rapidocr check
+```
+
+OCR 配置（`.env` / Settings，见 `.env.example`）：`OCR_ENABLED`、`OCR_ENGINE=rapidocr`、`OCR_ENGINE_VERSION`、`OCR_LANG`、`OCR_MAX_PAGES`（页数上限）、`OCR_MAX_IMAGE_SIDE` / `OCR_MAX_IMAGE_PIXELS`（图片尺寸限制）、`OCR_DPI`、`OCR_WORKER_THREADS`（受限线程池并发）、`OCR_TIMEOUT_SECONDS`（单页超时）、`OCR_MIN_CONFIDENCE`（低质量阈值）、`OCR_CACHE_DIR`（缓存目录）。缓存键 = SHA-256(内容 `content_hash` + 页码 + 引擎 + 版本 + 语言 + 配置签名)；删除文档时按 `content_hash` 精确清理，不影响其他文档缓存。只有存在无原生文本层页面的 PDF 才会初始化/调用 OCR（TXT/MD/文本 PDF 不触碰）。
 
 ## 数据库迁移
 
@@ -102,6 +114,7 @@ python -m app.workers.main                # 循环模式（Ctrl+C 退出）
 - `GET/PATCH /api/v1/knowledge-bases/{id}` — 详情 / 修改（行锁；至少一个字段；`status` 可归档与恢复；ARCHIVED 禁止新上传但可读）
 - `POST /api/v1/knowledge-bases/{id}/documents` — 上传（`multipart` 单 `file` 字段；`.txt/.md` 大小写不敏感；最大 `MAX_UPLOAD_SIZE_MB`（默认 20 MiB）；64 KiB 分块流式写入、SHA-256、PDF/ZIP/PNG/JPEG/GIF/PE/ELF 签名 + NUL + 控制字节比例嗅探；临时文件原子 `os.replace` 到系统 storage key；成功 `202` 返回 document(PROCESSING) + job(INDEX, PENDING, target=NULL)）
   - `.pdf`/无扩展/双扩展 → `415 UNSUPPORTED_FILE_TYPE`；超限 → `413 FILE_TOO_LARGE`；空文件 → `422`；同库活动内容哈希重复 → `409 DUPLICATE_DOCUMENT`（DELETED 后可重传）；向 ARCHIVED 库上传 → `409 INVALID_RESOURCE_STATE`
+  - 扫描/混合 PDF：上传成功即 `202`；`OCR_ENABLED=true` 时无原生文本层页面在异步 Worker 中 OCR 识别并按页序索引（OCR 失败 `failure_stage=OCR`）；未启用 OCR 时扫描 PDF 以 `PDF_NO_TEXT`（`failure_stage=PARSE`）失败
 - `GET /api/v1/knowledge-bases/{id}/documents` — 文档分页（`status=processing|ready|failed|deleting|delete_failed`，省略时排除 DELETED）
 - `GET /api/v1/documents/{id}` — 详情（含 `content_hash`、安全错误摘要与最近任务；**不返回 storage key、绝对路径、lease 或正文**）
 - `POST /api/v1/documents/{id}/retry` — FAILED→PROCESSING / DELETE_FAILED→DELETING，新 job 使用递增 generation 的幂等键；其他状态 `409 DOCUMENT_NOT_RETRYABLE`

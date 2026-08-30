@@ -15,6 +15,9 @@ class Segment:
     segment_type: str  # heading | paragraph | list | quote | code | table | faq
     text: str
     heading_path: tuple[str, ...] = ()
+    # 1-based PDF page range this segment came from; None for TXT/Markdown.
+    page_start: int | None = None
+    page_end: int | None = None
 
 
 @dataclass(frozen=True)

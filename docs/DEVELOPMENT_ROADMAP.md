@@ -197,11 +197,13 @@ flowchart LR
 
 已实现：确定性纯函数层 `app/ai/rag/evidence_guard.py` 将检索候选转为可追踪 Evidence Card，并按文档/标题/主题分组、相邻高重叠去重、多子问题锚点覆盖检查；赋予 P0–P4 优先级（P1 关键规则：禁止/必须/条件/例外/金额/时间/上限等信号；P2 直接回答事实；P3 背景补充；P4 会话历史；P0 系统安全/回答规则由调用方记录）；动态字符预算按固定顺序 P4 → P3 → 重复 P2 裁剪且绝不动 P1（P1 无法容纳时安全兜底）；跨文档规则冲突归为 Conflict Set 一并呈现并写明各自适用条件（不擅自选择）；Answer Plan 仅含必须覆盖要点与 Source ID（不输出/持久化思维链）注入 prompt（`rag-system-v3`）。SSE 保持真实流式，每个高风险句段先通过引用证据支持校验才进入 `delta`（未被支持的句段绝不出现），`guard` 事件在生成并验证后发出，仅含 `triggered/key_rule_count/conflict_count/budget_trimmed_count/budget_fit/corrections`（**不暴露 Answer Plan**）；对 P1/Conflict Set 覆盖不足做一次定向修正（`corrections` 记录），验证失败时无输出则安全兜底、已有输出则以 `error` 终止并保留"回答未完成"状态（不追加完整兜底冒充替换）；完整 prompt/答案/证据正文不记录不持久化。退出条件已满足：固定长上下文压力集（关键规则埋藏、干扰条款、跨文档冲突、多规则覆盖）离线替身对比 Guard 开/关——基线（无优先级 top-K）会丢失低排名 P1，Guard 开保留全部 P1，关键规则覆盖 Guard 开为 1.0、基线 <1.0；Guard 开的无依据陈述率 0、引用校验通过、保留成本低于基线（详见 `docs/AI架构设计.md` 效果验证）。**严格 RAG 边界不变**，路由/意图/建议/配额/幂等/API 行为未改动。
 
-### v1.5.0：扫描 PDF OCR
+### v1.5.0：扫描 PDF OCR（已实现）
 
 范围：识别扫描 PDF、OCR 任务、页码映射、低质量识别提示和 OCR 结果缓存。
 
-退出条件：OCR 不影响文本 PDF 的稳定路径；识别失败可诊断；引用仍能追溯到原 PDF 页码。
+已实现：仅对无原生文本层的页面执行 OCR（TXT/MD/文本 PDF 走原快速路径，绝不初始化或调用 OCR 引擎）；纯扫描/混合 PDF 按原始页序合并；每页 1-based `page_start`/`page_end` 从 parsing（`Segment`）贯穿 structure-aware 切块（`ChunkSpec`）、稳定 `ParsedChunk` → Qdrant payload → `document_chunks` 落库，引用可追溯原页码。OCR 引擎为内嵌 RapidOCR（`rapidocr` + onnxruntime/CPU，模型随 wheel 离线分发，运行时不联网下载），实例懒加载并进程级复用；仅在异步 INDEX Worker 内以受限线程池（并发/超时/页数/图片尺寸限制）调用，上传仍立即返回 202。OCR 结果缓存键含文档 `content_hash`、页码、引擎、引擎版本、语言与配置签名（`OCR_CACHE_DIR`，git-ignored），重试/重复任务不重复识别未变化页面。稳定安全错误码（`OCR_UNAVAILABLE/OCR_TIMEOUT/OCR_SERVICE_FAILED/OCR_PAGE_CORRUPT/OCR_PAGE_LIMIT/OCR_IMAGE_LIMIT/OCR_LOW_QUALITY`），可重试错误（超时/服务失败）在 worker 内重试、绝不暴露底层命令/路径/服务地址。前端文档失败提示新增失败阶段（`[PARSE]` 等）并保留重试入口；低质量时后端给出安全中文提示。不引入多模态 LLM，严格 RAG/引用校验/路由/SSE/权限行为不变。
+
+退出条件：OCR 不影响文本 PDF 的稳定路径（文本 PDF 不触发 OCR，单元测试断言 0 次调用）；识别失败可诊断（稳定错误码 + 安全消息，不泄露底层）；引用仍能追溯到原 PDF 页码（页码贯穿 + 混合 PDF 页码引用测试通过）。
 
 ### v1.6.0：评测、文档与最终交付
 
@@ -252,7 +254,7 @@ flowchart LR
 
 ## 9. 当前下一步
 
-`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0`、`v1.1.0`、`v1.2.0`、`v1.3.0` 与 `v1.4.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；v1.2.0 采用真实双库联调与人工页面确认；v1.3.0 采用真实最小 MySQL/API/页面联调与人工页面确认；v1.4.0 采用离线压力集替换评测 + 真实模型代表性样例与人工页面确认；全新克隆演练由 Codex 在最终提交前另行执行）。下一阶段为 `v1.5.0` 规划，尚未开始实现。
+`v0.5.0`、`v0.6.0`、`v0.7.0`、`v0.8.0`、`v0.9.0`、`v1.0.0`、`v1.1.0`、`v1.2.0`、`v1.3.0`、`v1.4.0` 与 `v1.5.0` 均已通过 Codex 验收（v1.0.0 采用本地完整启动演练与人工页面确认；v1.1.0 采用真实最小联调与人工页面确认；v1.2.0 采用真实双库联调与人工页面确认；v1.3.0 采用真实最小 MySQL/API/页面联调与人工页面确认；v1.4.0 采用离线压力集替换评测 + 真实模型代表性样例与人工页面确认；v1.5.0 采用真实最小链路：扫描 PDF→OCR→切块→Embedding/Qdrant→提问命中并展示 PDF 页码引用；全新克隆演练由 Codex 在最终提交前另行执行）。下一阶段为 `v1.6.0` 评测、文档与最终交付，尚未开始实现。
 
 1. [x] 数据库实体、索引、ER 关系及状态机。
 2. [x] REST API 和 SSE 事件契约。
@@ -301,3 +303,5 @@ flowchart LR
 45. [x] Codex 依据完整证据完成 `v1.3.0` 最终验收（管理后台；验收采用真实最小 MySQL/API/页面联调与人工页面确认）。
 46. [x] 基于 Superpowers 流程规划并实现 `v1.4.0`：Evidence Guard Pipeline（确定性 `evidence_guard.py`：Evidence Card 分组/相邻去重/多子问题覆盖、P0–P4 优先级识别、动态预算按 P4→P3→重复 P2 裁剪且绝不动 P1、P1 无法容纳时兜底、跨文档冲突 Conflict Set 并列呈现、Answer Plan 仅含要点与 Source ID 无思维链）；`guard` SSE 事件最小可观察信息；高风险确定性 `verify_answer` 校验、失败安全兜底不发送未验证内容；prompt 注入 Answer Plan/冲突集/P0-P4 优先级；严格 RAG 与路由/意图/建议/配额/幂等/API 行为不变；补齐分级/预算/冲突/计划/验证单元测试与固定长上下文压力集离线评测（Guard 开/关对比关键规则覆盖、无依据陈述率、引用准确、成本代理），真实模型代表性样例联调，并同步 `docs/API文档.md`/`docs/AI架构设计.md`（设计效果验证）与版本字段（1.4.0；v1.4 无新增迁移）。
 47. [x] Codex 依据完整证据完成 `v1.4.0` 最终验收（Evidence Guard Pipeline；验收采用离线压力集替换评测 + 真实模型代表性样例与人工页面确认）。
+48. [x] 基于 Superpowers 流程规划并实现 `v1.5.0`：扫描 PDF OCR（原生文本优先、仅无原生文本层页 OCR、RapidOCR 内嵌按页序合并、页码 1-based 贯穿 Chunk/Qdrant/落库、OCR 缓存与删除闭环、页数/图片尺寸/超时/并发限制、稳定可重试错误码 `failure_stage=OCR`、异步 INDEX Worker 执行上传仍 202、前端失败阶段提示），并同步 `backend/README.md`/`运行指南.md`/`docs/API文档.md`/`docs/AI架构设计.md`/`项目说明.md` 与版本/配置/依赖字段（1.5.0；复用 `document_chunks.page_start/page_end`，无新增迁移）。
+49. [x] Codex 依据完整证据完成 `v1.5.0` 最终验收（扫描 PDF OCR；验收采用真实最小链路：扫描 PDF→OCR→切块→Embedding/Qdrant→提问命中并展示 PDF 页码引用；补充 OCR 缓存删除闭环、`failure_stage=OCR` 与必要文档同步）。

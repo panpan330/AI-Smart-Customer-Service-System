@@ -50,7 +50,7 @@ class SessionProvider:
 
 def _settings(**kw) -> Settings:
     base = dict(
-        app_version="1.6.0",
+        app_version="1.7.0",
         jwt_secret_key="s" * 40,
         argon2_time_cost=2,
         argon2_memory_cost_kib=1024,

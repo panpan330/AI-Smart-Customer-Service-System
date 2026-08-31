@@ -2,7 +2,11 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import { PhBooks, PhChatCircleDots, PhChatsCircle, PhQuotes } from '@phosphor-icons/vue'
+
 import { ApiError } from '../api/client'
+import BaseBanner from '../components/ui/BaseBanner.vue'
+import BaseButton from '../components/ui/BaseButton.vue'
 import { safeRedirect } from '../utils/redirect'
 import { useAuth } from '../stores/auth'
 
@@ -43,95 +47,71 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <main class="card auth-card">
-    <h1>登录</h1>
-    <form novalidate @submit.prevent="submit">
-      <label for="account">账号（邮箱或手机号）</label>
-      <input
-        id="account"
-        v-model="account"
-        name="account"
-        type="text"
-        autocomplete="username"
-        data-test="account"
-      />
-      <label for="password">密码</label>
-      <input
-        id="password"
-        v-model="password"
-        name="password"
-        type="password"
-        autocomplete="current-password"
-        data-test="password"
-      />
-      <p v-if="fieldError" class="field-error" data-test="field-error">{{ fieldError }}</p>
-      <p v-if="errorMessage" class="server-error" role="alert" data-test="server-error">
-        {{ errorMessage }}
-      </p>
-      <button type="submit" :disabled="loading">
-        {{ loading ? '登录中…' : '登录' }}
-      </button>
-    </form>
-    <p class="switch">还没有账号？<router-link to="/register">注册</router-link></p>
-    <router-link to="/status">系统状态页</router-link>
+  <main class="auth-page">
+    <aside class="auth-brand">
+      <div class="auth-brand__logo">
+        <span class="auth-brand__mark"><PhChatCircleDots :size="20" /></span>
+        <span class="auth-brand__name">AI 智能客服</span>
+      </div>
+      <div class="auth-brand__body">
+        <p class="auth-brand__headline">企业知识库驱动的<br />智能客服工作台</p>
+        <ul class="auth-brand__points">
+          <li>
+            <span class="auth-brand__point-icon"><PhBooks :size="20" /></span>
+            基于企业知识库的检索增强问答
+          </li>
+          <li>
+            <span class="auth-brand__point-icon"><PhQuotes :size="20" /></span>
+            回答附带可溯源的引用出处
+          </li>
+          <li>
+            <span class="auth-brand__point-icon"><PhChatsCircle :size="20" /></span>
+            多轮会话保留上下文与历史记录
+          </li>
+        </ul>
+      </div>
+    </aside>
+
+    <section class="auth-pane">
+      <div class="auth-card">
+        <h1 class="auth-title">登录</h1>
+        <p class="auth-subtitle">输入账号和密码，进入客服工作台</p>
+        <form class="auth-form" novalidate @submit.prevent="submit">
+          <div class="field">
+            <label class="field-label" for="account">账号（邮箱或手机号）</label>
+            <input
+              id="account"
+              v-model="account"
+              name="account"
+              type="text"
+              autocomplete="username"
+              class="field-input"
+              data-test="account"
+            />
+          </div>
+          <div class="field">
+            <label class="field-label" for="password">密码</label>
+            <input
+              id="password"
+              v-model="password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              class="field-input"
+              data-test="password"
+            />
+          </div>
+          <p v-if="fieldError" class="field-error-text" data-test="field-error">{{ fieldError }}</p>
+          <BaseBanner v-if="errorMessage" variant="error" role="alert" data-test="server-error">
+            {{ errorMessage }}
+          </BaseBanner>
+          <BaseButton type="submit" variant="primary" size="lg" block :loading="loading">
+            {{ loading ? '登录中…' : '登录' }}
+          </BaseButton>
+        </form>
+        <p class="auth-switch">还没有账号？<router-link to="/register">注册</router-link></p>
+        <router-link class="auth-secondary-link" to="/status">查看系统状态</router-link>
+      </div>
+    </section>
   </main>
 </template>
-
-<style scoped>
-.auth-card {
-  max-width: 400px;
-  margin: 24px auto;
-}
-
-.auth-card h1 {
-  margin: 0 0 12px;
-  font-size: 1.4rem;
-}
-
-.auth-card label {
-  display: block;
-  margin: 10px 0 4px;
-  font-size: 0.9rem;
-}
-
-.auth-card input {
-  width: 100%;
-  padding: 8px;
-  border: 1px solid #cbd2d9;
-  border-radius: 6px;
-  font-size: 1rem;
-}
-
-.auth-card button {
-  margin-top: 14px;
-  padding: 8px 16px;
-  border: 1px solid #2f80ed;
-  border-radius: 6px;
-  background: #2f80ed;
-  color: #fff;
-  cursor: pointer;
-  font-size: 0.95rem;
-}
-
-.auth-card button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.field-error {
-  color: #b42318;
-  font-size: 0.85rem;
-  margin: 6px 0 0;
-}
-
-.server-error {
-  color: #b42318;
-  font-size: 0.9rem;
-  margin: 8px 0 0;
-}
-
-.switch {
-  margin: 14px 0 6px;
-  font-size: 0.9rem;
-}
-</style>

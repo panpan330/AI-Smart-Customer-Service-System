@@ -1,4 +1,6 @@
-# AI Customer Service — Frontend (v1.6.0)
+# AI Customer Service — Frontend (v1.7.0)
+
+v1.7.0 前端（本版：统一视觉与体验升级，API 契约、store 数据流、路由与全部业务行为不变）：CSS Variables 设计令牌 + 轻量基础组件（Button/Badge/Banner/Empty/Skeleton/Pager）与 Phosphor 图标；登录/注册桌面分屏与移动端品牌头、系统状态依赖列表；管理控制台统一外壳（桌面侧栏 + 移动菜单，键盘可达表格行）；Workspace 重设计（稳定会话侧栏、专注消息流、置底输入区、移动抽屉）；助手回答 Markdown 安全渲染（`markdown-it` 单例，`html:false`、危险协议拒绝、图片降级为纯 alt 文本不产生外部请求）、引用页码展示、侧栏会话摘要终态修正、完整 loading/empty/error/streaming 状态与 `prefers-reduced-motion` 支持。运行时依赖 4 项：vue、vue-router、@phosphor-icons/vue、markdown-it。
 
 v1.6.0 前端（本版：配合 v1.6 交付文档，无新业务界面；当前为 v1.5.0 扫描 PDF OCR 之后的前端：文档失败提示显示失败阶段（如 `[OCR]`/`[PARSE]`），保留重试与带确认的幂等删除入口）。此前已具备：Evidence Guard 触发信息（`guard` 事件与引用渲染）、意图标签与可点击追问建议、自动路由所使用的知识库展示、剩余配额显示、多轮上下文的引用快照渲染、管理后台（指标概览 + 日均折线、会话列表 + 详情、反馈列表）与管理员侧栏入口、流式回答草稿与结构化来源展示。
 

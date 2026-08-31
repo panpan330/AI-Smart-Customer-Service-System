@@ -1,6 +1,8 @@
-# AI Customer Service — Backend (v1.6.0)
+# AI Customer Service — Backend (v1.7.0)
 
-v1.6.0 后端（本版：最终评测与交付文档，不新增业务功能）：完成可复现的 RAG 最终评测（检索/严格兜底/引用/自动路由/Evidence Guard，固定数据与指标、离线替身为主 + 少量真实 Qwen，如实写入 `docs/RAG评估报告.md`）、核对更新九份交付文档（清理已过期描述、多模态待实现如实说明）、在 `项目说明.md` 完整记录 AI 工具使用（Codex/Reasonix/ZCode/DeepSeek/Superpowers 分工、受优化修正的真实案例、质量验证方式、不宣称任何工具永久更优）、在 `docs/AI架构设计.md` 补充终极挑战设计（Agent 识别需修改的微服务、并行/前后依赖、Mermaid 流程、以"用户下单后自动发送短信通知"为完整拆解示例；只做设计不开发 Agent 代码）、统一当前版本为 `1.6.0`、完成最终完整自动回归与启动冒烟、常规安全检查（不提交 secrets/私有 IP/绝对路径，不纳入敏感目录，清理真实联调数据进程）。
+v1.7.0 后端（本版：前端视觉与体验升级发布，API、数据库与后端业务行为不变）：后端仅同步版本字段（`app_version`/pyproject/测试断言），无任何路由、模型、迁移或业务逻辑改动。
+
+v1.6.0 后端（最终评测与交付文档，不新增业务功能）：完成可复现的 RAG 最终评测（检索/严格兜底/引用/自动路由/Evidence Guard，固定数据与指标、离线替身为主 + 少量真实 Qwen，如实写入 `docs/RAG评估报告.md`）、核对更新九份交付文档（清理已过期描述、多模态待实现如实说明）、在 `项目说明.md` 完整记录 AI 工具使用（Codex/Reasonix/ZCode/DeepSeek/Superpowers 分工、受优化修正的真实案例、质量验证方式、不宣称任何工具永久更优）、在 `docs/AI架构设计.md` 补充终极挑战设计（Agent 识别需修改的微服务、并行/前后依赖、Mermaid 流程、以"用户下单后自动发送短信通知"为完整拆解示例；只做设计不开发 Agent 代码）、统一当前版本为 `1.6.0`、完成最终完整自动回归与启动冒烟、常规安全检查（不提交 secrets/私有 IP/绝对路径，不纳入敏感目录，清理真实联调数据进程）。
 
 v1.5.0 后端：在 v1.4 Evidence Guard Pipeline 之上新增扫描 PDF OCR。`.pdf` 上传经 `%PDF-` 文件头校验；有原生文本层的页面走快速路径（pypdf 逐页提取，不触碰 OCR）；**无原生文本层的页面**（纯扫描/混合 PDF）由异步 INDEX Worker 按原页序对缺失页执行 OCR（RapidOCR 内嵌：`rapidocr` + onnxruntime/CPU，模型随 wheel 离线分发、运行时不联网下载，实例懒加载并复用），并在受限线程池内做并发/超时/页数/图片尺寸限制。每页 1-based `page_start`/`page_end` 从 parsing 贯穿 `ChunkSpec`/`ParsedChunk` → Qdrant payload → `document_chunks.page_start/page_end`，引用可追溯原页码。OCR 结果缓存（键含内容 `content_hash`+页码+引擎+版本+语言+配置签名，git-ignored `OCR_CACHE_DIR`），文档删除时按 `content_hash` 精确清理。OCR 相关失败统一 `failure_stage=OCR`（`OCR_UNAVAILABLE/OCR_TIMEOUT/OCR_SERVICE_FAILED/OCR_PAGE_CORRUPT/OCR_PAGE_LIMIT/OCR_IMAGE_LIMIT/OCR_LOW_QUALITY`，不暴露底层命令/路径/服务地址；`OCR_TIMEOUT`/`OCR_SERVICE_FAILED` 可重试），未启用 OCR 时扫描 PDF 仍走 `PDF_NO_TEXT`（`failure_stage=PARSE`）。前端文档失败提示新增失败阶段（如 `[OCR]`）并保留重试入口。
 

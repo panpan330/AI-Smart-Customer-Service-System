@@ -292,7 +292,8 @@ export function useSessionStore() {
       )
       questionDraft.value = ''
       if ((streamPhase.value as unknown as string) !== 'error') {
-        // 正常/兜底终止：刷新历史，引用与终态文本可见
+        // 正常/兜底终止：先本地修正侧栏摘要，再刷新历史，引用与终态文本可见
+        updateSessionSummaryOnAnswer(sessionId, streamedContent.value)
         await openSession(sessionId)
       }
     } catch (err) {
@@ -321,6 +322,20 @@ export function useSessionStore() {
   function abortAnswer(): void {
     answerAbort?.abort()
     answerAbort = null
+  }
+
+  // 回答进入正常/兜底终态后，本地精确修正侧栏会话摘要（本轮用户问题 + 助手回答两条），
+  // 避免侧栏停留在过期的“0 条 · 暂无消息”。不发额外请求，不引入分页/取消竞态；
+  // 预览取流式草稿的单行压缩，真实历史以打开会话后的消息列表为准。
+  function updateSessionSummaryOnAnswer(sessionId: string, answerContent: string): void {
+    const summary = sessions.value.find((item) => item.id === sessionId)
+    if (!summary) return
+    summary.message_count += 2
+    summary.last_message_at = new Date().toISOString()
+    const preview = answerContent.replace(/\s+/g, ' ').trim()
+    if (preview) {
+      summary.last_message_preview = preview
+    }
   }
 
   function clear(): void {

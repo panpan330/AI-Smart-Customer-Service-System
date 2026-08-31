@@ -419,6 +419,50 @@ describe('sendQuestion', () => {
       request_id: 'r',
     })
 
+  it('updates the sidebar summary when an answer reaches a terminal state', async () => {
+    // 回归：回答完成后侧栏对应会话不得停留在“0 条 · 暂无消息”。
+    stubFetch({
+      '/answers/stream': () =>
+        sseResponse(
+          'event: meta\nid: r:1\ndata: {"run_id":"r","replayed":false,"quota":null}\n\n' +
+            'event: delta\nid: r:3\ndata: {"content":"保修 24 个月[S1]。"}\n\n' +
+            'event: done\nid: r:7\ndata: {"status":"completed","reason":"normal"}\n\n',
+        ),
+      '/api/v1/sessions?page=1&page_size=20': () =>
+        jsonResponse({
+          data: {
+            items: [
+              {
+                id: 's1',
+                title: '会话',
+                status: 'active',
+                message_count: 0,
+                last_message_preview: null,
+                last_message_at: null,
+                created_at: '2026-08-29T02:35:00.000Z',
+              },
+            ],
+          },
+          meta: { page: 1, page_size: 20, total: 1, total_pages: 1 },
+          request_id: 'r',
+        }),
+      '/api/v1/sessions/s1': sessionDetail,
+      '/api/v1/sessions/s1/messages?after_sequence_no=0&limit=50': emptyMessages,
+    })
+    await store.loadSessions(1)
+    expect(store.sessions.value[0].message_count).toBe(0)
+    expect(store.sessions.value[0].last_message_preview).toBeNull()
+
+    store.activeSessionId.value = 's1'
+    store.questionDraft.value = '保修期多久'
+    await store.sendQuestion()
+
+    const summary = store.sessions.value.find((s) => s.id === 's1')
+    expect(summary?.message_count).toBe(2)
+    expect(summary?.last_message_preview).toBe('保修 24 个月[S1]。')
+    expect(summary?.last_message_at).toBeTruthy()
+  })
+
   it('streams deltas, sources and refreshes history on done', async () => {
     stubFetch({
       '/answers/stream': () =>

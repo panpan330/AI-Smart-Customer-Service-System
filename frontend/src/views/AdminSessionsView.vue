@@ -2,10 +2,28 @@
 import { onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 
+import AdminShell from '../components/layout/AdminShell.vue'
+import BaseBadge from '../components/ui/BaseBadge.vue'
+import BaseBanner from '../components/ui/BaseBanner.vue'
+import BaseButton from '../components/ui/BaseButton.vue'
+import BaseEmpty from '../components/ui/BaseEmpty.vue'
+import BasePager from '../components/ui/BasePager.vue'
+import BaseSkeleton from '../components/ui/BaseSkeleton.vue'
 import { useAdminStatsStore } from '../stores/adminStats'
 
 const router = useRouter()
 const store = useAdminStatsStore()
+
+// 会话状态仅做展示层本地化，未映射的状态原样显示
+const SESSION_STATUS_LABELS: Record<string, string> = {
+  active: '进行中',
+  closed: '已结束',
+  archived: '已归档',
+}
+
+function sessionStatusLabel(status: string): string {
+  return SESSION_STATUS_LABELS[status] ?? status
+}
 
 function formatTime(iso: string | null): string {
   if (!iso) return '-'
@@ -27,16 +45,8 @@ function resetFilter(): void {
   void store.loadSessions(1)
 }
 
-function nextPage(): void {
-  if (store.sessionsMeta.value && store.sessionsPage.value < store.sessionsMeta.value.total_pages) {
-    void store.loadSessions(store.sessionsPage.value + 1)
-  }
-}
-
-function prevPage(): void {
-  if (store.sessionsPage.value > 1) {
-    void store.loadSessions(store.sessionsPage.value - 1)
-  }
+function changePage(page: number): void {
+  void store.loadSessions(page)
 }
 
 function openDetail(id: string): void {
@@ -53,172 +63,116 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="admin-page" data-test="admin-sessions">
-    <header class="page-header">
-      <h1 data-test="admin-sessions-title">会话列表</h1>
-    </header>
-
-    <section class="filters">
-      <label>
-        意图
-        <input v-model="store.sessionsIntent.value" placeholder="如 complaint" data-test="intent-filter" />
-      </label>
-      <label>
-        含踩
-        <select v-model="store.sessionsHasDislike.value" data-test="dislike-filter">
+  <AdminShell active-key="sessions" title="会话列表" description="全部用户会话的总览与筛选">
+    <section class="admin-filters">
+      <div class="field">
+        <label class="field-label" for="intent-filter">意图</label>
+        <input
+          id="intent-filter"
+          v-model="store.sessionsIntent.value"
+          class="field-input"
+          type="text"
+          placeholder="如 complaint"
+          data-test="intent-filter"
+        />
+      </div>
+      <div class="field">
+        <label class="field-label" for="dislike-filter">含踩</label>
+        <select
+          id="dislike-filter"
+          v-model="store.sessionsHasDislike.value"
+          class="field-select"
+          data-test="dislike-filter"
+        >
           <option :value="undefined">全部</option>
           <option :value="true">仅含踩</option>
           <option :value="false">不含踩</option>
         </select>
-      </label>
-      <button type="button" @click="applyFilter" data-test="apply-filter">筛选</button>
-      <button type="button" class="ghost" @click="resetFilter" data-test="reset-filter">重置</button>
+      </div>
+      <BaseButton type="button" variant="primary" size="sm" data-test="apply-filter" @click="applyFilter">
+        筛选
+      </BaseButton>
+      <BaseButton type="button" variant="secondary" size="sm" data-test="reset-filter" @click="resetFilter">
+        重置
+      </BaseButton>
     </section>
 
-    <section class="list-error" v-if="store.sessionsError.value" data-test="sessions-error">
+    <BaseBanner v-if="store.sessionsError.value" variant="error" data-test="sessions-error">
       {{ store.sessionsError.value }}
-    </section>
+    </BaseBanner>
 
-    <div v-else-if="store.sessionsLoading.value && store.sessions.value.length === 0" class="list-loading">
-      加载中…
+    <div
+      v-else-if="store.sessionsLoading.value && store.sessions.value.length === 0"
+      class="admin-table-wrap admin-skeleton"
+      aria-hidden="true"
+    >
+      <BaseSkeleton v-for="i in 6" :key="i" variant="text" style="height: 14px" />
     </div>
 
-    <div v-else-if="store.sessions.value.length === 0" class="list-empty" data-test="sessions-empty">
-      暂无会话
-    </div>
+    <BaseEmpty
+      v-else-if="store.sessions.value.length === 0"
+      data-test="sessions-empty"
+      title="暂无会话"
+      description="用户发起会话后将在此显示"
+    />
 
-    <table v-else class="data-table">
-      <thead>
-        <tr>
-          <th>标题</th>
-          <th>用户</th>
-          <th>状态</th>
-          <th>消息数</th>
-          <th>意图</th>
-          <th>含踩</th>
-          <th>最近消息</th>
-          <th>创建时间</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr
-          v-for="s in store.sessions.value"
-          :key="s.id"
-          class="clickable"
-          @click="openDetail(s.id)"
-          data-test="session-row"
-        >
-          <td>{{ s.title }}</td>
-          <td>{{ s.user.account ?? 'N/A' }}</td>
-          <td>{{ s.status }}</td>
-          <td>{{ s.message_count }}</td>
-          <td>{{ s.intent ?? '-' }}</td>
-          <td>{{ s.has_dislike ? '是' : '否' }}</td>
-          <td>{{ formatTime(s.last_message_at) }}</td>
-          <td>{{ formatTime(s.created_at) }}</td>
-        </tr>
-      </tbody>
-    </table>
+    <template v-else>
+      <div class="admin-table-wrap">
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>标题</th>
+              <th>用户</th>
+              <th>状态</th>
+              <th>消息数</th>
+              <th>意图</th>
+              <th>含踩</th>
+              <th>最近消息</th>
+              <th>创建时间</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="s in store.sessions.value"
+              :key="s.id"
+              class="is-clickable"
+              data-test="session-row"
+              @click="openDetail(s.id)"
+            >
+              <td>
+                <button
+                  type="button"
+                  class="admin-table__row-link"
+                  @click.stop="openDetail(s.id)"
+                >
+                  {{ s.title }}
+                </button>
+              </td>
+              <td>{{ s.user.account ?? 'N/A' }}</td>
+              <td>
+                <BaseBadge :variant="s.status === 'active' ? 'success' : 'neutral'">{{ sessionStatusLabel(s.status) }}</BaseBadge>
+              </td>
+              <td class="num">{{ s.message_count }}</td>
+              <td>
+                <BaseBadge v-if="s.intent" variant="neutral">{{ s.intent }}</BaseBadge>
+                <template v-else>-</template>
+              </td>
+              <td>
+                <BaseBadge :variant="s.has_dislike ? 'danger' : 'neutral'">{{ s.has_dislike ? '是' : '否' }}</BaseBadge>
+              </td>
+              <td class="time">{{ formatTime(s.last_message_at) }}</td>
+              <td class="time">{{ formatTime(s.created_at) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
-    <nav class="pager" v-if="store.sessionsMeta.value" data-test="pager">
-      <button type="button" :disabled="store.sessionsPage.value <= 1" @click="prevPage">上一页</button>
-      <span>第 {{ store.sessionsPage.value }} / {{ store.sessionsMeta.value.total_pages }} 页</span>
-      <button
-        type="button"
-        :disabled="store.sessionsPage.value >= store.sessionsMeta.value.total_pages"
-        @click="nextPage"
-      >
-        下一页
-      </button>
-    </nav>
-  </div>
+      <BasePager
+        data-test="pager"
+        :page="store.sessionsPage.value"
+        :total-pages="store.sessionsMeta.value?.total_pages ?? 0"
+        @change="changePage"
+      />
+    </template>
+  </AdminShell>
 </template>
-
-<style scoped>
-.admin-page {
-  padding: 24px;
-  max-width: 1080px;
-  margin: 0 auto;
-}
-.page-header h1 {
-  margin: 0 0 16px;
-  font-size: 22px;
-}
-.filters {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  margin-bottom: 16px;
-  flex-wrap: wrap;
-}
-.filters label {
-  display: flex;
-  flex-direction: column;
-  font-size: 12px;
-  color: #666;
-  gap: 4px;
-}
-.filters input,
-.filters select {
-  padding: 6px 8px;
-  border: 1px solid #ddd;
-  border-radius: 6px;
-}
-button {
-  padding: 6px 14px;
-  border: 1px solid #2563eb;
-  background: #2563eb;
-  color: #fff;
-  border-radius: 6px;
-  cursor: pointer;
-}
-button.ghost {
-  background: #fff;
-  color: #2563eb;
-}
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-.data-table th,
-.data-table td {
-  padding: 9px 10px;
-  border-bottom: 1px solid #eef1f4;
-  text-align: left;
-}
-.data-table th {
-  color: #666;
-  font-weight: 600;
-  background: #f7f9fb;
-}
-.clickable {
-  cursor: pointer;
-}
-.clickable:hover {
-  background: #f0f6ff;
-}
-.list-error {
-  color: #b91c1c;
-  padding: 12px;
-  background: #fef2f2;
-  border-radius: 8px;
-}
-.list-loading,
-.list-empty {
-  color: #888;
-  padding: 24px;
-  text-align: center;
-}
-.pager {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  justify-content: center;
-  margin-top: 16px;
-}
-</style>

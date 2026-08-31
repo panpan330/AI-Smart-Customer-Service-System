@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 
+import AdminShell from '../components/layout/AdminShell.vue'
+import BaseBadge from '../components/ui/BaseBadge.vue'
+import BaseBanner from '../components/ui/BaseBanner.vue'
+import BaseEmpty from '../components/ui/BaseEmpty.vue'
+import BaseSkeleton from '../components/ui/BaseSkeleton.vue'
 import type { ChatMessage } from '../types'
 import { useAdminStatsStore } from '../stores/adminStats'
 
 const route = useRoute()
-const router = useRouter()
 const store = useAdminStatsStore()
 
 const sessionId = String(route.params.session_id)
@@ -27,6 +31,17 @@ function formatTime(iso: string | null): string {
 
 function roleLabel(role: string): string {
   return role === 'assistant' ? '助手' : '用户'
+}
+
+// 会话状态仅做展示层本地化，未映射的状态原样显示
+const SESSION_STATUS_LABELS: Record<string, string> = {
+  active: '进行中',
+  closed: '已结束',
+  archived: '已归档',
+}
+
+function sessionStatusLabel(status: string): string {
+  return SESSION_STATUS_LABELS[status] ?? status
 }
 
 async function loadMessages(): Promise<void> {
@@ -52,123 +67,118 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="admin-page" data-test="admin-session-detail">
-    <header class="page-header">
-      <button type="button" class="back" @click="router.push('/admin/sessions')" data-test="back">
-        返回
-      </button>
-      <h1 data-test="admin-session-detail-title">{{ store.activeSession.value?.title ?? '会话详情' }}</h1>
-    </header>
-
-    <section v-if="store.activeSession.value" class="detail-meta" data-test="session-detail-meta">
-      <span>用户：{{ store.activeSession.value.user.account ?? 'N/A' }}</span>
-      <span>状态：{{ store.activeSession.value.status }}</span>
-      <span>消息数：{{ store.activeSession.value.message_count }}</span>
-      <span>创建：{{ formatTime(store.activeSession.value.created_at) }}</span>
+  <AdminShell
+    active-key="sessions"
+    :title="store.activeSession.value?.title ?? '会话详情'"
+    back-to="/admin/sessions"
+  >
+    <section v-if="store.activeSession.value" class="admin-meta" data-test="session-detail-meta">
+      <span>用户：<span class="admin-meta__value">{{ store.activeSession.value.user.account ?? 'N/A' }}</span></span>
+      <span>状态：<span class="admin-meta__value">{{ sessionStatusLabel(store.activeSession.value.status) }}</span></span>
+      <span>消息数：<span class="admin-meta__value tabular-nums">{{ store.activeSession.value.message_count }}</span></span>
+      <span>创建：<span class="admin-meta__value tabular-nums">{{ formatTime(store.activeSession.value.created_at) }}</span></span>
     </section>
 
-    <section class="messages" v-if="messagesError" data-test="messages-error">
+    <BaseBanner v-if="messagesError" variant="error" data-test="messages-error">
       {{ messagesError }}
-    </section>
+    </BaseBanner>
 
-    <div v-else-if="messagesLoading && messages.length === 0" class="list-loading">加载中…</div>
+    <div
+      v-else-if="messagesLoading && messages.length === 0"
+      class="admin-table-wrap admin-skeleton"
+      aria-hidden="true"
+    >
+      <BaseSkeleton v-for="i in 6" :key="i" variant="text" style="height: 14px" />
+    </div>
 
-    <div v-else-if="messages.length === 0" class="list-empty" data-test="messages-empty">暂无消息</div>
+    <BaseEmpty v-else-if="messages.length === 0" data-test="messages-empty" title="暂无消息" />
 
-    <section v-else class="messages" data-test="messages">
-      <article v-for="m in messages" :key="m.id" class="message" :class="m.role" data-test="message">
-        <div class="message-head">
-          <span class="role">{{ roleLabel(m.role) }}</span>
-          <span class="time">{{ formatTime(m.created_at) }}</span>
-        </div>
-        <p class="content">{{ m.content }}</p>
-        <p v-if="m.intent" class="intent">意图：{{ m.intent }}</p>
-        <ul v-if="m.suggestions.length" class="suggestions">
+    <section v-else class="admin-panel admin-msg-list" data-test="messages">
+      <article
+        v-for="m in messages"
+        :key="m.id"
+        class="admin-msg"
+        :class="`admin-msg--${m.role}`"
+        data-test="message"
+      >
+        <header class="admin-msg__head">
+          <BaseBadge :variant="m.role === 'assistant' ? 'accent' : 'neutral'">
+            {{ roleLabel(m.role) }}
+          </BaseBadge>
+          <span class="admin-msg__time tabular-nums">{{ formatTime(m.created_at) }}</span>
+        </header>
+        <p class="admin-msg__content">{{ m.content }}</p>
+        <p v-if="m.intent" class="admin-msg__extra">意图：{{ m.intent }}</p>
+        <ul v-if="m.suggestions.length" class="admin-msg__suggestions">
           <li v-for="s in m.suggestions" :key="s">{{ s }}</li>
         </ul>
       </article>
     </section>
-  </div>
+  </AdminShell>
 </template>
 
 <style scoped>
-.admin-page {
-  padding: 24px;
-  max-width: 820px;
-  margin: 0 auto;
+.admin-meta {
+  margin-bottom: 16px;
 }
-.page-header {
+
+/* 消息历史：面板内按行分隔，角色以徽章 + 轻底色区分，不做聊天气泡 */
+.admin-msg-list {
+  overflow: hidden;
+}
+
+.admin-msg {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.admin-msg:last-child {
+  border-bottom: none;
+}
+
+.admin-msg--assistant {
+  background: #f7f9f8;
+}
+
+.admin-msg__head {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-.page-header h1 {
-  margin: 0 0 16px;
-  font-size: 20px;
-}
-.page-header .back {
-  margin-bottom: 16px;
-}
-button {
-  padding: 6px 14px;
-  border: 1px solid #2563eb;
-  background: #fff;
-  color: #2563eb;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.detail-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin-bottom: 16px;
-  font-size: 13px;
-  color: #666;
-}
-.messages {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.message {
-  border: 1px solid #edf0f3;
-  border-radius: 8px;
-  padding: 12px;
-}
-.message.assistant {
-  background: #f7fafd;
-}
-.message-head {
-  display: flex;
-  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 6px;
-  font-size: 12px;
-  color: #888;
 }
-.message .content {
-  margin: 0;
+
+.admin-msg__time {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.admin-msg__content {
+  font-size: 14px;
   white-space: pre-wrap;
   word-break: break-word;
 }
-.message .intent {
+
+.admin-msg__extra {
+  margin-top: 6px;
   font-size: 12px;
-  color: #666;
-  margin: 6px 0 0;
+  color: var(--text-3);
 }
-.message .suggestions {
-  margin: 8px 0 0;
-  padding-left: 18px;
+
+.admin-msg__suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  margin-top: 8px;
+  list-style: none;
+}
+
+.admin-msg__suggestions li {
+  padding: 1px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
   font-size: 12px;
-  color: #555;
-}
-.list-loading,
-.list-empty,
-.messages-error {
-  color: #888;
-  padding: 24px;
-  text-align: center;
-}
-.messages-error {
-  color: #b91c1c;
+  color: var(--text-2);
 }
 </style>

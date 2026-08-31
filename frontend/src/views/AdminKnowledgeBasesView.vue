@@ -2,6 +2,13 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import AdminShell from '../components/layout/AdminShell.vue'
+import BaseBadge from '../components/ui/BaseBadge.vue'
+import BaseBanner from '../components/ui/BaseBanner.vue'
+import BaseButton from '../components/ui/BaseButton.vue'
+import BaseEmpty from '../components/ui/BaseEmpty.vue'
+import BasePager from '../components/ui/BasePager.vue'
+import BaseSkeleton from '../components/ui/BaseSkeleton.vue'
 import { useAdminStore } from '../stores/admin'
 
 const router = useRouter()
@@ -56,223 +63,136 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="admin-page">
-    <header class="page-header">
-      <h1 data-test="admin-title">知识库管理</h1>
-      <button
-        class="btn primary"
-        data-test="new-kb"
-        @click="showCreate = !showCreate"
-      >
+  <AdminShell active-key="knowledge-bases" title="知识库管理" description="知识库与路由关键词管理">
+    <template #actions>
+      <BaseButton variant="primary" size="sm" data-test="new-kb" @click="showCreate = !showCreate">
         新建知识库
-      </button>
-      <router-link class="link" to="/status">系统状态</router-link>
-    </header>
+      </BaseButton>
+    </template>
 
     <form
       v-if="showCreate"
-      class="card create-form"
+      class="admin-panel"
       data-test="create-kb-form"
       @submit.prevent="onCreate"
     >
-      <label for="kb-name">名称（必填，1-150 字）</label>
-      <input
-        id="kb-name"
-        v-model="newName"
-        maxlength="150"
-        required
-        data-test="kb-name"
-      />
-      <label for="kb-description">描述（必填，1-5000 字）</label>
-      <textarea
-        id="kb-description"
-        v-model="newDescription"
-        maxlength="5000"
-        required
-        data-test="kb-description"
-      ></textarea>
-      <label for="kb-keywords">路由关键词（逗号/换行分隔，最多 50 项）</label>
-      <input
-        id="kb-keywords"
-        v-model="newKeywords"
-        placeholder="退货,换货,维修"
-        data-test="kb-keywords"
-      />
-      <button
-        type="submit"
-        class="btn primary"
-        :disabled="store.creatingKb.value"
-        data-test="create-kb-submit"
-      >
-        {{ store.creatingKb.value ? '创建中…' : '创建' }}
-      </button>
-      <span v-if="store.createKbError.value" class="error" data-test="create-kb-error">{{
-        store.createKbError.value
-      }}</span>
+      <div class="admin-panel__header">
+        <h2 class="admin-panel__title">新建知识库</h2>
+      </div>
+      <div class="admin-panel__body admin-form-body">
+        <div class="field">
+          <label class="field-label" for="kb-name">名称（必填，1-150 字）</label>
+          <input
+            id="kb-name"
+            v-model="newName"
+            class="field-input"
+            maxlength="150"
+            required
+            data-test="kb-name"
+          />
+        </div>
+        <div class="field">
+          <label class="field-label" for="kb-description">描述（必填，1-5000 字）</label>
+          <textarea
+            id="kb-description"
+            v-model="newDescription"
+            class="field-textarea"
+            rows="3"
+            maxlength="5000"
+            required
+            data-test="kb-description"
+          ></textarea>
+        </div>
+        <div class="field">
+          <label class="field-label" for="kb-keywords">路由关键词（逗号/换行分隔，最多 50 项）</label>
+          <input
+            id="kb-keywords"
+            v-model="newKeywords"
+            class="field-input"
+            placeholder="退货,换货,维修"
+            data-test="kb-keywords"
+          />
+        </div>
+        <div class="admin-form-footer">
+          <BaseButton
+            type="submit"
+            variant="primary"
+            size="sm"
+            :loading="store.creatingKb.value"
+            data-test="create-kb-submit"
+          >
+            {{ store.creatingKb.value ? '创建中…' : '创建' }}
+          </BaseButton>
+          <span v-if="store.createKbError.value" class="field-error-text" data-test="create-kb-error">
+            {{ store.createKbError.value }}
+          </span>
+        </div>
+      </div>
     </form>
 
-    <div v-if="store.kbLoading.value" class="hint">加载中…</div>
-    <div v-else-if="store.kbError.value" class="error" data-test="kb-error">
-      {{ store.kbError.value }}
-    </div>
-    <div v-else-if="store.knowledgeBases.value.length === 0" class="hint" data-test="kb-empty">
-      还没有知识库，点击“新建知识库”开始
-    </div>
-    <table v-else class="table" data-test="kb-table">
-      <thead>
-        <tr>
-          <th>名称</th>
-          <th>状态</th>
-          <th>文档数</th>
-          <th>就绪数</th>
-          <th>创建时间</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr
-          v-for="kb in store.knowledgeBases.value"
-          :key="kb.id"
-          class="clickable"
-          data-test="kb-row"
-          @click="router.push(`/admin/knowledge-bases/${kb.id}`)"
-        >
-          <td>{{ kb.name }}</td>
-          <td>
-            <span :class="['status-chip', kb.status]">{{ kb.status === 'active' ? '启用' : '已归档' }}</span>
-          </td>
-          <td>{{ kb.document_count }}</td>
-          <td>{{ kb.ready_document_count }}</td>
-          <td>{{ formatTime(kb.created_at) }}</td>
-        </tr>
-      </tbody>
-    </table>
-
     <div
-      v-if="store.kbMeta.value && store.kbMeta.value.total_pages > 1"
-      class="pager"
-      data-test="kb-pager"
+      v-if="store.kbLoading.value"
+      class="admin-table-wrap admin-skeleton"
+      aria-hidden="true"
     >
-      <button
-        :disabled="store.kbPage.value <= 1"
-        @click="store.loadKnowledgeBases(store.kbPage.value - 1)"
-      >
-        上一页
-      </button>
-      <span>{{ store.kbPage.value }} / {{ store.kbMeta.value.total_pages }}</span>
-      <button
-        :disabled="store.kbPage.value >= store.kbMeta.value.total_pages"
-        @click="store.loadKnowledgeBases(store.kbPage.value + 1)"
-      >
-        下一页
-      </button>
+      <BaseSkeleton v-for="i in 6" :key="i" variant="text" style="height: 14px" />
     </div>
-  </div>
-</template>
+    <BaseBanner v-else-if="store.kbError.value" variant="error" data-test="kb-error">
+      {{ store.kbError.value }}
+    </BaseBanner>
+    <BaseEmpty
+      v-else-if="store.knowledgeBases.value.length === 0"
+      data-test="kb-empty"
+      title="还没有知识库，点击“新建知识库”开始"
+    />
+    <template v-else>
+      <div class="admin-table-wrap">
+        <table class="admin-table" data-test="kb-table">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>状态</th>
+              <th>文档数</th>
+              <th>就绪数</th>
+              <th>创建时间</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="kbItem in store.knowledgeBases.value"
+              :key="kbItem.id"
+              class="is-clickable"
+              data-test="kb-row"
+              @click="router.push(`/admin/knowledge-bases/${kbItem.id}`)"
+            >
+              <td>
+                <button
+                  type="button"
+                  class="admin-table__row-link"
+                  @click.stop="router.push(`/admin/knowledge-bases/${kbItem.id}`)"
+                >
+                  {{ kbItem.name }}
+                </button>
+              </td>
+              <td>
+                <BaseBadge :variant="kbItem.status === 'active' ? 'success' : 'neutral'">
+                  {{ kbItem.status === 'active' ? '启用' : '已归档' }}
+                </BaseBadge>
+              </td>
+              <td class="num">{{ kbItem.document_count }}</td>
+              <td class="num">{{ kbItem.ready_document_count }}</td>
+              <td class="time">{{ formatTime(kbItem.created_at) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
-<style scoped>
-.admin-page {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 16px 24px;
-}
-.page-header {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-.page-header h1 {
-  font-size: 20px;
-  margin: 0;
-  flex: 1;
-}
-.card {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  padding: 16px;
-  margin: 12px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.card label {
-  font-size: 13px;
-  color: #475569;
-}
-.card input,
-.card textarea {
-  padding: 6px 8px;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
-  font-size: 14px;
-}
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  margin-top: 12px;
-}
-.table th,
-.table td {
-  border-bottom: 1px solid #e2e8f0;
-  padding: 10px 8px;
-  text-align: left;
-  font-size: 14px;
-}
-.table tr.clickable {
-  cursor: pointer;
-}
-.table tr.clickable:hover {
-  background: #f1f5f9;
-}
-.status-chip {
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-}
-.status-chip.active {
-  background: #dcfce7;
-  color: #166534;
-}
-.status-chip.archived {
-  background: #e2e8f0;
-  color: #475569;
-}
-.btn {
-  border: 1px solid #cbd5e1;
-  background: #fff;
-  border-radius: 6px;
-  padding: 6px 12px;
-  cursor: pointer;
-  font-size: 14px;
-}
-.btn.primary {
-  background: #2563eb;
-  color: #fff;
-  border-color: #2563eb;
-}
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.link {
-  color: #2563eb;
-  font-size: 14px;
-}
-.error {
-  color: #b91c1c;
-  font-size: 13px;
-}
-.hint {
-  color: #64748b;
-  text-align: center;
-  padding: 32px 12px;
-}
-.pager {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 12px;
-  font-size: 13px;
-}
-</style>
+      <BasePager
+        data-test="kb-pager"
+        :page="store.kbPage.value"
+        :total-pages="store.kbMeta.value?.total_pages ?? 0"
+        @change="(page: number) => store.loadKnowledgeBases(page)"
+      />
+    </template>
+  </AdminShell>
+</template>

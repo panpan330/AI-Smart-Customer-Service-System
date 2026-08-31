@@ -54,11 +54,13 @@ describe('router guards', () => {
   })
 
   it('redirects unauthenticated user from / to /login with redirect query', async () => {
+    // 登录页引入 @phosphor-icons/vue 后，resetModules 后首次动态导入需重新
+    // 求值全量图标入口，耗时数秒；仅放宽本用例超时，断言不变。
     const { router } = await freshRouter()
     await router.push('/')
     expect(router.currentRoute.value.name).toBe('login')
     expect(router.currentRoute.value.query.redirect).toBe('/')
-  })
+  }, 30_000)
 
   it('blocks guest pages when already authenticated', async () => {
     vi.stubGlobal(

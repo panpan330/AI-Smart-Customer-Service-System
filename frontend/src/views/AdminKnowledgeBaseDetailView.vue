@@ -293,7 +293,7 @@ onUnmounted(() => {
               {{ store.uploading.value ? '上传中…' : '上传' }}
             </BaseButton>
           </div>
-          <p class="upload-hint">支持 .txt / .md / 文本型 .pdf，最大 20 MiB；扫描型、加密或损坏的 PDF 会以失败状态提示，暂不解析。</p>
+          <p class="upload-hint">支持 .txt / .md / .pdf，最大 20 MiB；文本层优先解析，扫描或混合 PDF 由 OCR 处理，加密或损坏文件会显示安全失败原因。</p>
           <span v-if="store.uploadError.value" class="field-error-text" data-test="upload-error">
             {{ store.uploadError.value }}
           </span>

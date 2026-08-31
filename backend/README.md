@@ -22,6 +22,7 @@ v0.5.0 后端：把 v0.4"已安全接收但等待索引"的闭环升级为真实
 - MySQL 8（业务表、认证与任务队列需要）
 - Qdrant 服务（`/health/ready` 探测与 v0.6 混合索引需要；通过 `QDRANT_URL`/`QDRANT_API_KEY` 访问；版本需 ≥ 1.15.3 以支持 `qdrant/bm25` 原生透传，低于该版本以 `QDRANT_BM25_UNSUPPORTED` 停止）
 - DashScope Embedding API（`qwen3.7-text-embedding`，1024 维；Worker 索引与检索查询时调用）
+- 通义千问 API（默认主模型 `qwen3.7-max`、辅助模型 `qwen3.7-flash-2026-07-15`；真实问答、意图/改写与追问建议需要）
 
 ## 安装
 
@@ -50,7 +51,7 @@ OCR 配置（`.env` / Settings，见 `.env.example`）：`OCR_ENABLED`、`OCR_EN
 .\.venv\Scripts\python -m alembic current
 ```
 
-迁移链：`86c11c058c26`（users）→ `5bacd344b4eb`（会话/消息/反馈）→ `27b9b0125f7d`（知识库四表）→ `3f6c9d2e1a4b`（head，document_chunks）。v0.6 不新增迁移：`index_versions`、`document_jobs`、`document_chunks`、`documents.active_index_version_id` 已能表达 BUILDING/ACTIVE/RETIRED 状态机。`documents.active_content_hash` 为 STORED 生成列（DELETED 时输出 NULL，使 `uk_documents_kb_active_hash` 支持删除后重传）。`backend/database/schema.sql` 提供从空库初始化的完整 schema（九表）。真实开发库只执行 upgrade。
+迁移链：`86c11c058c26`（users）→ `5bacd344b4eb`（会话/消息/反馈）→ `27b9b0125f7d`（知识库四表）→ `3f6c9d2e1a4b`（document_chunks）→ `9f4a7c2d1b6e`（RAG 三表）→ `6f35b071cfd2d5aff0baf29f`（每日配额）→ `a2c4e8b6d0f1`（检索分数改为 DOUBLE）→ `b3d5f4902c11`（head，追问建议）。`documents.active_content_hash` 为 STORED 生成列（DELETED 时输出 NULL，使 `uk_documents_kb_active_hash` 支持删除后重传）。`backend/database/schema.sql` 提供从空库初始化的完整 14 表 schema；真实开发库使用 Alembic `upgrade head`。
 
 ## 角色管理 CLI
 
@@ -105,7 +106,7 @@ python -m app.workers.main                # 循环模式（Ctrl+C 退出）
 
 ## 接口
 
-健康检查（v0.1，版本 `0.6.0`）：`GET /health/live`、`GET /health/ready`（Qwen 未配置时 503 为预期，MySQL/Qdrant 为 up、`embedding_config=configured`）。
+健康检查：`GET /health/live`、`GET /health/ready`（当前版本 `1.7.0`；Qwen 未配置时 ready 返回 503 为预期，并如实标注 `llm_config=not_configured`）。
 
 认证（v0.2）：`POST /auth/register`、`POST /auth/login`、`GET /auth/me`。
 
@@ -116,8 +117,8 @@ python -m app.workers.main                # 循环模式（Ctrl+C 退出）
 - `POST /api/v1/knowledge-bases` — 创建（`name` 1–150、`description` 1–5000、`routing_keywords` ≤50 项 casefold 去重）；同名 `409 KNOWLEDGE_BASE_ALREADY_EXISTS`
 - `GET /api/v1/knowledge-bases` — 分页列表（`status=active|archived`，`created_at DESC, id DESC`，counts 集合查询无 N+1）
 - `GET/PATCH /api/v1/knowledge-bases/{id}` — 详情 / 修改（行锁；至少一个字段；`status` 可归档与恢复；ARCHIVED 禁止新上传但可读）
-- `POST /api/v1/knowledge-bases/{id}/documents` — 上传（`multipart` 单 `file` 字段；`.txt/.md` 大小写不敏感；最大 `MAX_UPLOAD_SIZE_MB`（默认 20 MiB）；64 KiB 分块流式写入、SHA-256、PDF/ZIP/PNG/JPEG/GIF/PE/ELF 签名 + NUL + 控制字节比例嗅探；临时文件原子 `os.replace` 到系统 storage key；成功 `202` 返回 document(PROCESSING) + job(INDEX, PENDING, target=NULL)）
-  - `.pdf`/无扩展/双扩展 → `415 UNSUPPORTED_FILE_TYPE`；超限 → `413 FILE_TOO_LARGE`；空文件 → `422`；同库活动内容哈希重复 → `409 DUPLICATE_DOCUMENT`（DELETED 后可重传）；向 ARCHIVED 库上传 → `409 INVALID_RESOURCE_STATE`
+- `POST /api/v1/knowledge-bases/{id}/documents` — 上传（`multipart` 单 `file` 字段；`.txt/.md/.pdf` 大小写不敏感；最大 `MAX_UPLOAD_SIZE_MB`（默认 20 MiB）；64 KiB 分块流式写入、SHA-256；文本文件做二进制签名/NUL/控制字节嗅探，PDF 做 `%PDF-` 文件头校验；临时文件原子 `os.replace` 到系统 storage key；成功 `202` 返回 document(PROCESSING) + job(INDEX, PENDING, target=NULL)）
+  - 不支持的扩展名、无扩展或双扩展 → `415 UNSUPPORTED_FILE_TYPE`；伪 PDF 文件头同样返回 `415`；超限 → `413 FILE_TOO_LARGE`；空文件 → `422`；同库活动内容哈希重复 → `409 DUPLICATE_DOCUMENT`（DELETED 后可重传）；向 ARCHIVED 库上传 → `409 INVALID_RESOURCE_STATE`
   - 扫描/混合 PDF：上传成功即 `202`；`OCR_ENABLED=true` 时无原生文本层页面在异步 Worker 中 OCR 识别并按页序索引（OCR 失败 `failure_stage=OCR`）；未启用 OCR 时扫描 PDF 以 `PDF_NO_TEXT`（`failure_stage=PARSE`）失败
 - `GET /api/v1/knowledge-bases/{id}/documents` — 文档分页（`status=processing|ready|failed|deleting|delete_failed`，省略时排除 DELETED）
 - `GET /api/v1/documents/{id}` — 详情（含 `content_hash`、安全错误摘要与最近任务；**不返回 storage key、绝对路径、lease 或正文**）

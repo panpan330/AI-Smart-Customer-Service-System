@@ -1,6 +1,6 @@
 # AI 架构设计
 
-> 设计阶段：D0（v0.7.0 已实现单轮核心 RAG：v0.6 混合检索底座 + 独立 Evidence Gate（Dense≥0.35 或词法覆盖≥0.40，强锚点必须保留）+ `rag-system-v1` 冻结 Prompt + Qwen Max 非思考模式真实流式生成 + 增量 Citation 校验 + POST SSE + 结构化引用持久化；多轮上下文、查询改写、配额、自动路由、追问建议与完整 Evidence Guard 仍为设计，未实现）
+> 实现状态：v1.7.0 已交付完整 RAG 链路。已实现 Dense + BM25 + RRF、Evidence Gate（Dense≥0.35 或词法覆盖≥0.40）、多轮上下文、意图识别与查询改写、自动知识库路由、Evidence Guard、`rag-system-v3` Prompt、Qwen Max 真实流式生成、句段级引用校验、追问建议、每日配额、引用持久化与扫描 PDF OCR；v1.7.0 仅升级前端体验，后端链路沿用 v1.6.0 验收基线。
 > 架构类型：手工实现 RAG，不使用 LangChain/LlamaIndex 黑盒 Chain  
 > 运行模型：通义千问 Qwen Max（v0.7 已调用，`enable_thinking=false` 非思考模式，OpenAI-compatible `/v1` 端点，原生 HTTP）；Dense Embedding：阿里云百炼 DashScope `qwen3.7-text-embedding`（1024 维，原生 HTTP API，document/query 双角色）；稀疏检索：Qdrant 原生 `qdrant/bm25`（multilingual，IDF）；检索存储：Qdrant。
 
@@ -352,7 +352,7 @@ D0 校准起点：
 - 至少一个候选满足 Dense 门槛，或一个 BM25 候选满足关键词覆盖门槛。
 - 融合 Top-1 与其余候选完全不一致时标记低置信度，不直接生成确定性结论。
 
-`0.35/0.40` 仅用于第一轮评测。最终阈值在 40 条校准集上以“空检索精确率优先，同时保持可回答问题召回”为目标选择，再只在 20 条留出集验证一次。
+`0.35/0.40` 是当前冻结的工程基线，已由确定性门控测试和少量真实链路样例验证。40 条校准 + 20 条留出的完整真实模型协议已设计但尚未执行，因此本文不把该阈值描述成大规模评测后的最优值；后续调参应以“空检索精确率优先，同时保持可回答问题召回”为目标，并只在留出集验证一次。
 
 门控结果：
 
@@ -507,7 +507,7 @@ sequenceDiagram
 
 ## 9. Prompt 模板
 
-### 9.1 主回答 System Prompt v1
+### 9.1 主回答 System Prompt v3（`rag-system-v3`）
 
 ```text
 你是企业智能客服。你的任务是仅根据本次请求提供的“可信证据”回答用户。
@@ -611,12 +611,12 @@ content:
 | 阶段 | 异常 | 行为 |
 | --- | --- | --- |
 | 解析 | 编码/PDF 解析失败 | 文档 `FAILED`，记录阶段和安全摘要 |
-| OCR | 扫描 PDF 未启用 | `OCR_REQUIRED`，不创建空向量 |
+| OCR | 扫描 PDF 未启用 | `PDF_NO_TEXT`（`failure_stage=PARSE`），不创建空向量 |
 | Embedding | 超时/限流 | 批次退避重试，耗尽后任务失败并清理本版 Point |
 | Qdrant 写 | 部分 upsert 失败 | 使用稳定 ID 幂等重试，不把文档置为就绪 |
 | Qdrant 查 | 不可用/超时 | 返回依赖错误，不调用 Qwen，不冒充空检索 |
 | 查询改写 | 超时/JSON 错误 | 回退原问题，记录 warning |
-| 意图/路由 | 失败 | 使用 `other` 和默认/扩展检索，不阻断问答 |
+| 意图/路由 | 失败 | 意图安全回退 `unknown`；无可用路由或最终无证据时走固定兜底，不凭空选择知识库 |
 | LLM | 首个可见片段前失败 | 按策略重试，仍失败发送 SSE `error` |
 | LLM | 已发送部分回答后失败 | 不自动从头重试；保存部分内容并标记未完成 |
 | 引用校验 | 无效或无来源 | 定向修正一次；仍失败则安全终止/兜底 |
@@ -629,22 +629,23 @@ content:
 模型具体 ID 在实现前根据账号可用性确认，通过环境变量配置：
 
 ```text
-LLM_PRIMARY_MODEL=
-LLM_AUX_MODEL=
-EMBEDDING_MODEL=
-EMBEDDING_DIMENSIONS=
-INDEX_VERSION=
-PROMPT_VERSION=
-RETRIEVAL_CONFIG_VERSION=
+QWEN_PRIMARY_MODEL=qwen3.7-max
+QWEN_AUX_MODEL=qwen3.7-flash-2026-07-15
+EMBEDDING_MODEL=qwen3.7-text-embedding
+EMBEDDING_DIMENSIONS=1024
 DENSE_TOP_K=20
 BM25_TOP_K=20
 FUSED_TOP_K=12
 FINAL_EVIDENCE_TOP_K=6
 RRF_K=60
-DENSE_MIN_SCORE=0.35
-LEXICAL_ANCHOR_COVERAGE=0.40
-HISTORY_MAX_TURNS=5
+RAG_DENSE_MIN_SCORE=0.35
+RAG_LEXICAL_ANCHOR_COVERAGE=0.40
+EVIDENCE_BUDGET_CHARS=6000
+HISTORY_MAX_TURNS=4
+DAILY_QUESTION_LIMIT=100
 ```
+
+`PROMPT_VERSION=rag-system-v3` 是代码中的冻结常量；索引版本由 Embedding/解析/切块配置的 canonical hash 生成，检索配置版本由 Top-K/RRF/查询指令等参数计算，不允许手工伪造。
 
 模型变更规则：
 

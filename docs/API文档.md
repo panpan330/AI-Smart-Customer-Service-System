@@ -34,7 +34,7 @@ Authorization: Bearer <access_token>
 X-Request-ID: 5ca1ed67-b6f9-45db-84e3-1f32b4125170
 ```
 
-若未提供，服务端生成 UUID。所有 JSON 响应、SSE `meta/error` 事件及后端结构化日志都包含该请求 ID。服务端不会盲目信任非 UUID 请求 ID。
+若未提供，服务端生成 UUID。所有 JSON 响应、SSE `error` 事件及后端结构化日志都包含该请求 ID；SSE `meta` 使用 `run_id` 标识本次流。服务端不会盲目信任非 UUID 请求 ID。
 
 ### 1.4 普通成功响应
 
@@ -132,8 +132,8 @@ v0.5.0 已落地的补充细节：
 
 v0.7.0 已落地的补充细节：
 
-- 新增 `POST /api/v1/sessions/{session_id}/answers/stream`（POST SSE，需 Bearer Token 与 `Idempotency-Key: <UUID>`）。建流前保持既有 400/401/404/409/422 语义；多个可查询知识库（ACTIVE 且至少一个 READY 文档）时返回 `409 KNOWLEDGE_BASE_SELECTION_REQUIRED`，不暗选。
-- SSE 事件顺序：`meta(quota:{limit,used,remaining,reset_at}) → status:retrieving → [status:classifying → intent] → route → status:generating → delta×N → sources → [warning?] → suggestions(ready:[...] 或 skipped,[]) → usage(tokens,quota_remaining) → done(completed,normal)`；意图识别启用时在检索后、生成前增加 `status:classifying`（正在识别问题类型）与 `intent`（识别结果，失败为 `unknown`）；兜底为 `meta → status:retrieving → [status:classifying → intent] → delta(固定兜底) → sources([]) → suggestions(skipped) → usage(tokens=0,quota_remaining) → done(fallback,no_evidence)`；重放为 `meta(replayed=true) → delta → sources → suggestions → usage → done`（不检索、不调用模型）。建流后失败只发一个 `error` 事件后关闭。
+- 新增 `POST /api/v1/sessions/{session_id}/answers/stream`（POST SSE，需 Bearer Token 与 `Idempotency-Key: <UUID>`）。建流前保持既有 400/401/404/409/422 语义。v0.7 初版曾要求多个可查询知识库时手工选择；该行为已被 v1.2 自动路由取代，当前会自动选择最相关的 1–2 个知识库，不再返回 `KNOWLEDGE_BASE_SELECTION_REQUIRED`。
+- 当前正常事件顺序：`meta(quota:{limit,used,remaining,reset_at}) → status:retrieving → [status:classifying → intent] → route → status:generating → delta×N → [guard] → sources → [warning] → suggestions(ready:[...] 或 skipped,[]) → usage(tokens,quota_remaining) → done(completed,normal)`；兜底为 `meta → status:retrieving → [status:classifying → intent] → [route] → delta(固定兜底) → sources([]) → suggestions(skipped) → usage(tokens=0,quota_remaining) → done(fallback,no_evidence)`；重放为 `meta(replayed=true) → [route] → delta → sources → suggestions → usage → done`（不扣配额、不检索、不调用模型）。建流后失败只发一个 `error` 事件后关闭。
 - 幂等语义：同键同哈希的 `COMPLETED/FALLBACK` 返回重放；活跃返回 `409 REQUEST_IN_PROGRESS`（details 含 run_id）；`FAILED/CANCELLED` 返回 `409 IDEMPOTENT_REQUEST_TERMINAL`；同键不同哈希 `409 IDEMPOTENCY_KEY_REUSED`；另一键命中活跃运行 `409 SESSION_BUSY`。
 - 每日配额（v0.8）：每用户每日按 `Asia/Shanghai` 计数，上限 `DAILY_QUESTION_LIMIT`（默认 100）；超出返回 `429 DAILY_QUOTA_EXCEEDED`（details 含 limit/used）。`meta.quota` 为 `{limit,used,remaining,reset_at}`，`usage.quota_remaining` 为剩余值；幂等重放不扣减，已接受后的兜底/失败/断连仍计数。本轮会话携带最近 `HISTORY_MAX_TURNS` 轮完整已完成 USER+ASSISTANT 历史，并以**一次** `QWEN_AUX_MODEL` 调用同时完成意图识别与追问改写（失败安全回退 `unknown` 与原问题）。追问建议（v1.1）：仅正常完成且引用到证据后，用 `QWEN_AUX_MODEL` 追加一次调用生成 2–3 条可点击追问并持久化到 `message_suggestions`；生成失败发 `warning` 事件（不改回答成功状态）；检索无证据（固定兜底）、`FAILED`、`CANCELLED` 一律不生成（`suggestions` 为 `skipped,[]`）。历史/重放读回持久化建议。自动知识库路由（v1.2）：当存在多个 ACTIVE 且有 READY 文档的候选库时，后端在检索阶段自动选择最相关的 1–2 个库（查询 Dense 向量只生成一次并复用，路由评估用 `routing_keywords` 精确命中 + `name/description` 词法重叠 + 一次联合 Dense 探测最高分；高置信选单库，低置信或跨域最多选 2 库）；对选中的库用联合过滤执行一次完整 Dense+BM25 检索，在联合候选集上做全局 RRF/精确去重/Fused Top-K 与 Evidence Gate（source_no 跨库连续分配）；首选库无证据时进行一次受限扩展到第二候选库，避免错误路由静默漏检；最终仍无证据则固定兜底。最终选中的知识库写入 `answer_runs.routed_knowledge_base_ids`，SSE 通过 `route` 事件返回策略与可展示名称，重放/历史保持一致；不再返回 `KNOWLEDGE_BASE_SELECTION_REQUIRED`。Evidence Guard Pipeline（v1.4）：检索候选会转为可追踪 Evidence Card（按文档/标题分组、相邻高重叠去重、多子问题锚点覆盖检查）并赋予 P0–P4 优先级（P1 关键规则：禁止/必须/条件/例外/金额/时间/上限等；P2 直接事实；P3 背景补充；P4 会话历史；P0 系统安全/回答规则）；动态字符预算按固定顺序 P4 → P3 → 重复 P2 裁剪且绝不动 P1（P1 无法容纳时安全兜底）；跨文档规则冲突归为 Conflict Set 一并呈现并写明各自适用条件（不得擅自选择）；Answer Plan 仅含必须覆盖要点与 Source ID（无思维链）注入 prompt（Prompt 版本升至 `rag-system-v3`）。正常回答事件顺序：`meta → status:retrieving → route → status:generating → delta×N → guard → sources → suggestions → usage → done`（`guard` 事件在生成并验证完成后发出，最小可观察信息：`triggered`、`key_rule_count`、`conflict_count`、`budget_trimmed_count`、`budget_fit`、`corrections`；**不暴露 Answer Plan**）；高风险回答先对每个句段做引用证据支持校验（任何被证据支持的句段才进入 `delta`），对 P1/Conflict Set 覆盖不足仅做一次定向修正（`corrections` 记录）；若验证失败：无任何输出时安全兜底，已有输出时以 `error` 终止并保留"回答未完成"状态（不再追加完整兜底冒充替换）。
 - 文本型/扫描 PDF（v0.9 / v1.5）：上传扩展名 `.txt/.md/.pdf`；`.pdf` 上传经 `%PDF-` 文件头校验（合法二进制跳过文本嗅探）。pypdf 解析区分安全失败（不暴露底层异常）：加密、损坏或无法读取的 PDF 为 `error_code=PDF_PARSE_FAILED`（`failure_stage=PARSE`）。有原生文本层的页面走快速路径（pypdf 逐页提取，每页 1-based `page_start/page_end`）；无原生文本层页面在 `OCR_ENABLED=true` 时由异步 INDEX Worker 识别并索引（OCR 失败 `failure_stage=OCR`，错误码 `OCR_UNAVAILABLE/OCR_TIMEOUT/OCR_SERVICE_FAILED/OCR_PAGE_CORRUPT/OCR_PAGE_LIMIT/OCR_IMAGE_LIMIT/OCR_LOW_QUALITY`，其中 `OCR_TIMEOUT`/`OCR_SERVICE_FAILED` 可重试），`OCR_ENABLED=false` 时扫描 PDF 走 `PDF_NO_TEXT`（`failure_stage=PARSE`）。均返回可读中文提示。
@@ -186,7 +186,7 @@ v0.6.0 已落地的补充细节：
 {
   "status": "ok",
   "service": "backend",
-  "version": "0.6.0"
+  "version": "1.7.0"
 }
 ```
 
@@ -676,7 +676,7 @@ X-Request-ID: 5ca1ed67-b6f9-45db-84e3-1f32b4125170
 ```text
 event: delta
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:6
-data: {"answer_run_id":"91c20696-8a65-4bc0-92f9-f63baf3b3813","text":"符合条件的商品"}
+data: {"content":"符合条件的商品"}
 
 ```
 
@@ -691,13 +691,14 @@ data: {"answer_run_id":"91c20696-8a65-4bc0-92f9-f63baf3b3813","text":"符合条�
 | 事件 | 次数 | 含义 |
 | --- | --- | --- |
 | `meta` | 恰好 1 次，首个事件 | 建立消息、运行 ID、配额和是否重放 |
-| `status` | 0–多次 | `classifying`、`routing`、`retrieving`、`generating`、`verifying`、`suggesting` |
+| `status` | 0–多次 | 当前新请求发送 `retrieving`、可选 `classifying`、以及 `generating`；幂等重放不发送状态事件 |
 | `intent` | 0–1 次 | 意图识别结果（`{intent}`），失败时为 `unknown`；功能未启用时不发送 |
 | `route` | 0–1 次 | 自动路由结果：`{strategy, knowledge_bases:[{id,name}]}`；命中知识库时（单库或多库）在 `status:generating` 前发送 |
 | `delta` | 1–多次 | 可见回答的增量文本，包括兜底文本 |
+| `guard` | 0–1 次 | Evidence Guard 最小可观察信息：`triggered/key_rule_count/conflict_count/budget_trimmed_count/budget_fit/corrections`；不包含 Answer Plan、证据正文或 Prompt |
 | `sources` | 恰好 1 次 | 回答实际引用的来源；兜底时为空数组 |
 | `suggestions` | 恰好 1 次 | 2–3 个追问；未启用或失败时为空并附状态 |
-| `usage` | 恰好 1 次 | 模型 Token、延迟和当日剩余配额 |
+| `usage` | 恰好 1 次 | 本次记录的 Token 数与当日剩余配额 |
 | `warning` | 0–多次 | 不影响主回答成功的辅助功能异常 |
 | `done` | 成功终止时 1 次 | 回答最终状态与完成原因 |
 | `error` | 失败终止时 1 次 | 建流后的终止错误 |
@@ -707,47 +708,55 @@ data: {"answer_run_id":"91c20696-8a65-4bc0-92f9-f63baf3b3813","text":"符合条�
 ```text
 event: meta
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:1
-data: {"request_id":"5ca1ed67-b6f9-45db-84e3-1f32b4125170","answer_run_id":"91c20696-8a65-4bc0-92f9-f63baf3b3813","session_id":"015f74bf-3ad5-46d7-9f51-f928029230bd","user_message_id":"a3d8da36-bbd4-44df-99c9-28b48a6ab3ef","assistant_message_id":"5850216a-f391-4887-86f2-9c00e723bf24","replayed":false,"quota":{"limit":100,"used":12,"remaining":88,"reset_at":"2026-08-29T00:00:00+08:00"}}
+data: {"run_id":"91c20696-8a65-4bc0-92f9-f63baf3b3813","replayed":false,"quota":{"limit":100,"used":12,"remaining":88,"reset_at":"2026-08-29T00:00:00+08:00"}}
 
 event: status
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:2
+data: {"status":"retrieving"}
+
+event: status
+id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:3
 data: {"phase":"classifying","message":"正在识别问题类型"}
 
 event: intent
-id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:3
+id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:4
 data: {"intent":"after_sales"}
 
 event: route
-id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:4
+id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:5
 data: {"strategy":"auto","knowledge_bases":[{"id":"69366555-009d-4cc9-86cf-7e03e4ba74a2","name":"售后政策库"}]}
 
 event: status
-id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:5
-data: {"phase":"generating","message":"正在根据知识库生成回答"}
-
-event: delta
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:6
-data: {"text":"商品拆封后是否可以退货，"}
+data: {"status":"generating"}
 
 event: delta
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:7
-data: {"text":"需要根据商品类型和完好程度判断。[S1]"}
+data: {"content":"商品拆封后是否可以退货，"}
+
+event: delta
+id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:8
+data: {"content":"需要根据商品类型和完好程度判断。[S1]"}
+
+event: guard
+id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:9
+data: {"triggered":true,"key_rule_count":2,"conflict_count":0,"budget_trimmed_count":0,"budget_fit":true,"corrections":0}
 
 event: sources
-id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:8
+id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:10
 data: {"items":[{"source_no":1,"citation_key":"S1","document_id":"a302f7d2-b7bc-4353-8ba4-58294c6bcbdb","document_name":"退换货政策.txt","snippet":"商品应保持完好，部分密封商品拆封后不适用无理由退货……","heading":null,"page_start":null,"page_end":null}]}
 
 event: suggestions
-id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:9
+id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:11
 data: {"status":"ready","items":["哪些商品拆封后不能退？","退货时需要提供哪些材料？"]}
 
 event: usage
-id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:10
-data: {"input_tokens":834,"output_tokens":62,"first_token_latency_ms":780,"total_latency_ms":2510,"quota_remaining":88}
+id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:12
+data: {"tokens":62,"quota_remaining":88}
 
 event: done
-id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:11
-data: {"status":"completed","finish_reason":"normal","assistant_message_id":"5850216a-f391-4887-86f2-9c00e723bf24","warnings":[]}
+id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:13
+data: {"status":"completed","reason":"normal"}
 
 ```
 
@@ -758,7 +767,7 @@ data: {"status":"completed","finish_reason":"normal","assistant_message_id":"585
 ```text
 event: delta
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:4
-data: {"text":"抱歉，我在当前知识库中没有找到足够可靠的信息，暂时无法回答这个问题。你可以换一种问法，或联系人工客服获取帮助。"}
+data: {"content":"抱歉，我在当前知识库中没有找到足够可靠的信息，暂时无法回答这个问题。你可以换一种问法，或联系人工客服获取帮助。"}
 
 event: sources
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:5
@@ -770,11 +779,11 @@ data: {"status":"skipped","items":[]}
 
 event: usage
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:7
-data: {"input_tokens":0,"output_tokens":0,"first_token_latency_ms":null,"total_latency_ms":180,"quota_remaining":88}
+data: {"tokens":0,"quota_remaining":88}
 
 event: done
 id: 91c20696-8a65-4bc0-92f9-f63baf3b3813:8
-data: {"status":"fallback","finish_reason":"no_evidence","assistant_message_id":"5850216a-f391-4887-86f2-9c00e723bf24","warnings":[]}
+data: {"status":"fallback","reason":"no_evidence"}
 
 ```
 
